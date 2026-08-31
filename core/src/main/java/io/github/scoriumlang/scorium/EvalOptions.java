@@ -19,6 +19,12 @@ public final class EvalOptions {
   private final String baseDir;
 
   private final IncludePolicy includePolicy;
+
+  /**
+   * Overrides filesystem-backed {@code include} resolution when set. See {@link IncludeResolver}.
+   */
+  private final IncludeResolver includeResolver;
+
   private final SandboxOptions sandbox;
 
   /**
@@ -35,6 +41,7 @@ public final class EvalOptions {
   private EvalOptions(Builder builder) {
     this.baseDir = builder.baseDir;
     this.includePolicy = builder.includePolicy;
+    this.includeResolver = builder.includeResolver;
     this.sandbox = builder.sandbox;
     this.hostFunctions = Map.copyOf(builder.hostFunctions);
     this.hostValues = Map.copyOf(builder.hostValues);
@@ -52,6 +59,10 @@ public final class EvalOptions {
     return includePolicy;
   }
 
+  public IncludeResolver includeResolver() {
+    return includeResolver;
+  }
+
   public SandboxOptions sandbox() {
     return sandbox;
   }
@@ -67,6 +78,7 @@ public final class EvalOptions {
   public static final class Builder {
     private String baseDir;
     private IncludePolicy includePolicy = IncludePolicy.DEFAULT;
+    private IncludeResolver includeResolver;
     private SandboxOptions sandbox = SandboxOptions.DEFAULT;
     private final Map<String, HostFunction> hostFunctions = new HashMap<>();
     private final Map<String, Value> hostValues = new HashMap<>();
@@ -80,6 +92,11 @@ public final class EvalOptions {
 
     public Builder includePolicy(IncludePolicy includePolicy) {
       this.includePolicy = includePolicy;
+      return this;
+    }
+
+    public Builder includeResolver(IncludeResolver includeResolver) {
+      this.includeResolver = includeResolver;
       return this;
     }
 

@@ -40,6 +40,7 @@ public final class Eval {
             baseDir,
             List.of(),
             opts.includePolicy(),
+            opts.includeResolver(),
             sandbox.maxLoopIterations(),
             sandbox.maxFunctionCallDepth(),
             new EvalBudget());
@@ -340,7 +341,66 @@ public final class Eval {
     return false;
   }
 
+  /**
+   * Host-resolver path for {@code include} -- skips filesystem containment checks entirely (a
+   * custom resolver owns its own path-safety policy) and drives resolution/loading through {@link
+   * IncludeResolver} instead of {@link Files}/{@link Path}.
+   */
+  private static Flow execIncludeViaResolver(
+      IncludeResolver resolver, String pathStr, EvalContext ctx, SourceSpan span) {
+    if (!ctx.includePolicy.enabled()) {
+      throw new EvalException(
+          "scorium::eval::includes_disabled", "`include` is disabled by the host application");
+    }
+    ResolvedInclude resolved;
+    try {
+      resolved = resolver.resolve(ctx.baseDir, pathStr);
+    } catch (RuntimeException e) {
+      throw new EvalException(
+          "scorium::eval::include_path_denied",
+          "include path `" + pathStr + "` was denied by the host resolver");
+    }
+    if (ctx.includeStack.contains(resolved.key())) {
+      List<String> chain = new ArrayList<>(ctx.includeStack);
+      chain.add(resolved.key());
+      throw new EvalException(
+          "scorium::eval::include_cycle", "include cycle detected: " + String.join(" -> ", chain));
+    }
+    String content;
+    try {
+      content = resolver.load(resolved.key());
+    } catch (RuntimeException e) {
+      throw new EvalException(
+          "scorium::eval::include_io",
+          "failed to read include `" + pathStr + "`: " + e.getMessage());
+    }
+    Document includedDoc;
+    try {
+      includedDoc = Parser.parse(content, new ParseOptions(resolved.key()));
+    } catch (ScoriumException e) {
+      throw new EvalException(
+          "scorium::eval::include_parse",
+          "include `" + pathStr + "` failed to parse: " + e.getMessage());
+    }
+    ctx.sink.add(new Entry.IncludeEntry(pathStr, span));
+    SourceFile includedSource =
+        includedDoc.source() != null
+            ? includedDoc.source()
+            : new SourceFile(resolved.key(), content);
+
+    EvalContext childCtx = new EvalContext(ctx);
+    childCtx.source = includedSource;
+    childCtx.baseDir = resolved.base();
+    List<String> newStack = new ArrayList<>(ctx.includeStack);
+    newStack.add(resolved.key());
+    childCtx.includeStack = newStack;
+    return evalItems(includedDoc.items(), childCtx);
+  }
+
   private static Flow execInclude(String pathStr, EvalContext ctx, SourceSpan span) {
+    if (ctx.includeResolver != null) {
+      return execIncludeViaResolver(ctx.includeResolver, pathStr, ctx, span);
+    }
     String resolved = checkIncludePath(pathStr, ctx);
     String canonical;
     try {

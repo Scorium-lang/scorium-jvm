@@ -50,6 +50,13 @@ final class EvalContext {
   List<String> includeStack;
 
   final IncludePolicy includePolicy;
+
+  /**
+   * Overrides filesystem-backed include resolution when set. Never swapped by the copy constructor
+   * -- shared like the other final fields.
+   */
+  final IncludeResolver includeResolver;
+
   final int maxLoopIterations;
   final int maxFunctionCallDepth;
   final EvalBudget budget;
@@ -65,6 +72,7 @@ final class EvalContext {
       String baseDir,
       List<String> includeStack,
       IncludePolicy includePolicy,
+      IncludeResolver includeResolver,
       int maxLoopIterations,
       int maxFunctionCallDepth,
       EvalBudget budget) {
@@ -78,6 +86,7 @@ final class EvalContext {
     this.baseDir = baseDir;
     this.includeStack = includeStack;
     this.includePolicy = includePolicy;
+    this.includeResolver = includeResolver;
     this.maxLoopIterations = maxLoopIterations;
     this.maxFunctionCallDepth = maxFunctionCallDepth;
     this.budget = budget;
@@ -99,6 +108,7 @@ final class EvalContext {
         other.baseDir,
         other.includeStack,
         other.includePolicy,
+        other.includeResolver,
         other.maxLoopIterations,
         other.maxFunctionCallDepth,
         other.budget);

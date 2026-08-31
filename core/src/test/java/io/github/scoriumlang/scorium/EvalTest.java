@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -302,5 +303,58 @@ class EvalTest {
   void trueDivisionOfIntegersAlwaysProducesAFloat() {
     List<Entry> entries = eval("result = 4 / 2");
     assertEquals(new Value.FloatValue(2.0), leaf(entries, "result"));
+  }
+
+  /**
+   * A minimal in-memory {@link IncludeResolver}: keys are plain names (no directories), and {@link
+   * #resolve} just looks the target up directly -- demonstrating that a resolver owns its own
+   * addressing scheme entirely, unrelated to filesystem paths.
+   */
+  private record MapResolver(Map<String, String> documents) implements IncludeResolver {
+    @Override
+    public ResolvedInclude resolve(String base, String path) {
+      if (!documents.containsKey(path)) {
+        throw new RuntimeException("no such virtual document `" + path + "`");
+      }
+      return new ResolvedInclude(path, path);
+    }
+
+    @Override
+    public String load(String key) {
+      String text = documents.get(key);
+      if (text == null) {
+        throw new RuntimeException("no such virtual document `" + key + "`");
+      }
+      return text;
+    }
+  }
+
+  @Test
+  void includeResolverReadsFromANonFilesystemSource() {
+    EvalOptions options =
+        EvalOptions.builder()
+            .includeResolver(new MapResolver(Map.of("child", "value = 1\n")))
+            .build();
+    List<Entry> entries = eval("include \"child\"", options);
+    assertEquals(2, entries.size());
+    assertInstanceOf(Entry.IncludeEntry.class, entries.get(0));
+    assertEquals(new Value.IntValue(1), leaf(entries, "value"));
+  }
+
+  @Test
+  void includeResolverDenialIsIncludePathDenied() {
+    EvalOptions options = EvalOptions.builder().includeResolver(new MapResolver(Map.of())).build();
+    EvalException e = assertThrows(EvalException.class, () -> eval("include \"missing\"", options));
+    assertEquals("scorium::eval::include_path_denied", e.code());
+  }
+
+  @Test
+  void includeResolverCycleIsDetected() {
+    EvalOptions options =
+        EvalOptions.builder()
+            .includeResolver(new MapResolver(Map.of("a", "include \"a\"")))
+            .build();
+    EvalException e = assertThrows(EvalException.class, () -> eval("include \"a\"", options));
+    assertEquals("scorium::eval::include_cycle", e.code());
   }
 }
