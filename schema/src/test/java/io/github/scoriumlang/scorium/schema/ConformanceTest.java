@@ -79,6 +79,17 @@ class ConformanceTest {
             .forEach(file -> tests.add(formatterFixtureTest(file)));
       }
     }
+    // Schema fixtures carry a `schema` description alongside `source`, and assert
+    // expect_valid/expect_errors rather than expect/expect_error.
+    Path schemaDir = root.resolve("schema");
+    if (Files.isDirectory(schemaDir)) {
+      try (Stream<Path> files = Files.list(schemaDir)) {
+        files
+            .filter(f -> f.toString().endsWith(".json"))
+            .sorted()
+            .forEach(file -> tests.add(schemaFixtureTest(file)));
+      }
+    }
     tests.sort(Comparator.comparing(DynamicTest::getDisplayName));
     return tests.stream();
   }
@@ -379,5 +390,154 @@ class ConformanceTest {
     Document reparsed = Parser.parse(actual, ParseOptions.DEFAULT);
     assertEquals(
         actual, Format.format(reparsed, FormatOptions.DEFAULT), "formatter is not idempotent");
+  }
+
+  // --- schema fixtures ---------------------------------------------------------------------
+
+  private static DynamicTest schemaFixtureTest(Path file) {
+    return DynamicTest.dynamicTest("schema/" + file.getFileName(), () -> runSchemaFixture(file));
+  }
+
+  private static void runSchemaFixture(Path file) throws IOException {
+    Json fixture = Json.parse(Files.readString(file));
+    Document doc = Parser.parse(fixture.get("source").asString(), ParseOptions.DEFAULT);
+    List<Entry> entries = Eval.evaluate(doc, EvalOptions.DEFAULT);
+    Schema schema = buildSchema(fixture.get("schema"));
+    ValidationResult result = schema.validate(entries);
+
+    if (fixture.has("expect_valid") && fixture.get("expect_valid").asBoolean()) {
+      assertTrue(
+          result.isValid(), () -> "expected a valid document, got: " + errorSummaries(result));
+      return;
+    }
+
+    List<Json> expected = fixture.get("expect_errors").asArr().items();
+    assertEquals(
+        expected.size(),
+        result.errors().size(),
+        () -> "error count mismatch: " + errorSummaries(result));
+    for (int i = 0; i < expected.size(); i++) {
+      Json want = expected.get(i);
+      SchemaException got = result.errors().get(i);
+      String at = " (at index " + i + ")";
+      assertEquals(want.get("code").asString(), got.code(), "code mismatch" + at);
+      if (want.has("node")) {
+        assertEquals(want.get("node").asString(), got.node(), "node mismatch" + at);
+      }
+      if (want.has("key")) {
+        assertEquals(want.get("key").asString(), got.key(), "key mismatch" + at);
+      }
+      if (want.has("suggestion")) {
+        assertEquals(
+            want.get("suggestion").asString(), got.suggestion(), "suggestion mismatch" + at);
+      }
+    }
+  }
+
+  private static String errorSummaries(ValidationResult result) {
+    return result.errors().stream()
+        .map(
+            e ->
+                e.code()
+                    + "(node="
+                    + e.node()
+                    + ", key="
+                    + e.key()
+                    + ", suggestion="
+                    + e.suggestion()
+                    + ")")
+        .toList()
+        .toString();
+  }
+
+  private static Schema buildSchema(Json description) {
+    SchemaBuilder builder = Schema.builder();
+    if (description.has("allow_unknown_nodes")
+        && description.get("allow_unknown_nodes").asBoolean()) {
+      builder.allowUnknownNodes(true);
+    }
+    if (description.has("root_keys")) {
+      for (String name : sortedKeys(description.get("root_keys"))) {
+        addKey(builder::key, builder::requiredKey, name, description.get("root_keys").get(name));
+      }
+    }
+    if (description.has("nodes")) {
+      for (String name : sortedKeys(description.get("nodes"))) {
+        builder.node(name, buildNodeSchema(description.get("nodes").get(name)));
+      }
+    }
+    return builder.build();
+  }
+
+  private static NodeSchema buildNodeSchema(Json description) {
+    NodeSchemaBuilder builder = NodeSchema.builder();
+    if (description.has("allow_unknown_keys")
+        && description.get("allow_unknown_keys").asBoolean()) {
+      builder.allowUnknownKeys(true);
+    }
+    if (description.has("duplicate_key_policy")) {
+      builder.duplicateKeyPolicy(
+          switch (description.get("duplicate_key_policy").asString()) {
+            case "error" -> DuplicateKeyPolicy.ERROR;
+            case "first-wins" -> DuplicateKeyPolicy.FIRST_WINS;
+            case "last-wins" -> DuplicateKeyPolicy.LAST_WINS;
+            default -> throw new IllegalArgumentException("unknown duplicate policy in fixture");
+          });
+    }
+    if (description.has("allowed_headers")) {
+      List<String> allowed = new ArrayList<>();
+      for (Json h : description.get("allowed_headers").asArr().items()) {
+        allowed.add(h.isNull() ? null : h.asString());
+      }
+      builder.header(
+          header ->
+              allowed.contains(header)
+                  ? HeaderValidator.Result.OK
+                  : HeaderValidator.Result.reject("header is not allowed by the fixture"));
+    }
+    if (description.has("keys")) {
+      for (String name : sortedKeys(description.get("keys"))) {
+        addKey(builder::key, builder::requiredKey, name, description.get("keys").get(name));
+      }
+    }
+    if (description.has("nodes")) {
+      for (String name : sortedKeys(description.get("nodes"))) {
+        builder.node(name, buildNodeSchema(description.get("nodes").get(name)));
+      }
+    }
+    return builder.build();
+  }
+
+  private static void addKey(
+      java.util.function.BiConsumer<String, ValueType> key,
+      java.util.function.BiConsumer<String, ValueType> requiredKey,
+      String name,
+      Json keyDescription) {
+    ValueType type = decodeValueType(keyDescription.get("type"));
+    if (keyDescription.get("required").asBoolean()) {
+      requiredKey.accept(name, type);
+    } else {
+      key.accept(name, type);
+    }
+  }
+
+  private static ValueType decodeValueType(Json type) {
+    if (type instanceof Json.Str(String name)) {
+      return switch (name) {
+        case "any" -> BuiltinType.ANY;
+        case "boolean" -> BuiltinType.BOOLEAN;
+        case "color" -> BuiltinType.COLOR;
+        case "duration" -> BuiltinType.DURATION;
+        case "float" -> BuiltinType.FLOAT;
+        case "integer" -> BuiltinType.INTEGER;
+        case "string" -> BuiltinType.STRING;
+        default -> throw new IllegalArgumentException("unknown schema value type `" + name + "`");
+      };
+    }
+    return ListType.of(decodeValueType(type.get("list")));
+  }
+
+  private static List<String> sortedKeys(Json obj) {
+    return obj.asObj().fields().keySet().stream().sorted().toList();
   }
 }
