@@ -97,6 +97,21 @@ class ValuesTest {
   }
 
   @Test
+  void formatFloatPlainNeverUsesScientificNotationRegardlessOfMagnitude() {
+    // Go's strconv.FormatFloat(f, 'f', -1, 64) never switches to scientific
+    // notation; Java's Double.toString does outside [1e-3, 1e7), so this
+    // is the one property most likely to silently regress.
+    assertEquals("600", Values.formatFloatPlain(600.0));
+    assertEquals("1.5", Values.formatFloatPlain(1.5));
+    assertEquals("0.1", Values.formatFloatPlain(0.1));
+    assertEquals("100000000000000000000", Values.formatFloatPlain(1e20));
+    assertEquals("0.0000000001", Values.formatFloatPlain(1e-10));
+    assertEquals("0", Values.formatFloatPlain(0.0));
+    assertEquals("-0", Values.formatFloatPlain(-0.0));
+    assertEquals("-1.5", Values.formatFloatPlain(-1.5));
+  }
+
+  @Test
   void nilIsFalsyEverythingElseIsTruthy() {
     assertFalse(Values.isTruthy(new Value.NilValue()));
     assertFalse(Values.isTruthy(new Value.BoolValue(false)));

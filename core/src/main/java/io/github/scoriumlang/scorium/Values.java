@@ -53,14 +53,22 @@ public final class Values {
   }
 
   /**
-   * Renders a float the way a plain (non-scientific, no fixed-token) number prints -- used for
-   * duration amounts, never nan/inf.
+   * Renders a finite float as the shortest decimal string that round-trips to the same {@code
+   * double}, always in plain (non-scientific) notation -- matches Go's {@code
+   * strconv.FormatFloat(f, 'f', -1, 64)}, used for duration amounts and value display. {@link
+   * Double#toString} already computes the same shortest-round-trip digit sequence Go's formatter
+   * does (both implement a Ryu/Grisu-family algorithm; the digits are a mathematical property of
+   * the double, not a language choice), but switches to scientific notation outside {@code [1e-3,
+   * 1e7)} where Go's {@code 'f'} mode never does -- {@link java.math.BigDecimal} losslessly
+   * re-renders those same digits in plain form without recomputing them. Package-private: {@link
+   * Format} reuses this directly rather than duplicating it.
    */
-  private static String formatFloatPlain(double f) {
-    if (f == Math.floor(f) && !Double.isInfinite(f)) {
-      return String.valueOf((long) f);
+  static String formatFloatPlain(double f) {
+    if (f == 0.0) {
+      // BigDecimal has no negative zero; Go's formatter preserves the sign bit.
+      return Double.doubleToRawLongBits(f) != 0 ? "-0" : "0";
     }
-    return Double.toString(f);
+    return new java.math.BigDecimal(Double.toString(f)).stripTrailingZeros().toPlainString();
   }
 
   /**

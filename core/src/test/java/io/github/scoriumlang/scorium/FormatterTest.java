@@ -1,0 +1,111 @@
+package io.github.scoriumlang.scorium;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Test;
+
+/**
+ * Mirrors scorium-spec's vendored {@code formatter/} conformance fixtures one-for-one, plus a few
+ * extra structural cases.
+ */
+class FormatterTest {
+
+  private static String format(String src) {
+    return Format.format(Parser.parse(src, ParseOptions.DEFAULT), FormatOptions.DEFAULT);
+  }
+
+  @Test
+  void nodeLeafSpacingAndBracePlacement() {
+    assertEquals(
+        "server {\n    port = 8080\n    enabled = true\n}\n",
+        format("server{port=8080\nenabled=true}"));
+  }
+
+  @Test
+  void multipleConsecutiveBlankLinesCollapseToAtMostOne() {
+    assertEquals("a = 1\n\nb = 2\n", format("a = 1\n\n\n\nb = 2"));
+  }
+
+  @Test
+  void dashDashLineCommentsNormalizeToHash() {
+    assertEquals("# a comment\nport = 8080\n", format("-- a comment\nport = 8080"));
+  }
+
+  @Test
+  void wholeNumberFloatKeepsAnExplicitDecimalPoint() {
+    assertEquals("x = 1.0\n", format("x = 1.0"));
+  }
+
+  @Test
+  void groupingParensAreKeptWhenTheyChangeMeaning() {
+    assertEquals("value = 1 - (2 - 3)\n", format("value = 1 - (2 - 3)"));
+  }
+
+  @Test
+  void redundantParensAreRemovedWhenPrecedenceAlreadyImpliesThem() {
+    assertEquals("value = 1 + 2 * 3\n", format("value = 1 + (2 * 3)"));
+  }
+
+  @Test
+  void formattingIsIdempotent() {
+    String once = format("server{port=8080\nenabled=true}");
+    assertEquals(once, format(once));
+  }
+
+  @Test
+  void blockCommentRoundTrips() {
+    assertEquals("--[[ block ]]\nx = 1\n", format("--[[ block ]]\nx = 1"));
+  }
+
+  @Test
+  void quotedNodeHeaderIsPreservedAndEscaped() {
+    assertEquals("server \"a \\\"b\\\"\" {\n}\n", format("server \"a \\\"b\\\"\" {\n}"));
+  }
+
+  @Test
+  void bareNodeHeaderIsPrintedUnquoted() {
+    assertEquals("output eDP-1 {\n}\n", format("output eDP-1 {\n}"));
+  }
+
+  @Test
+  void listRendersCommaSpaceSeparated() {
+    assertEquals("items = [1, 2, 3]\n", format("items = [1,2,3]"));
+  }
+
+  @Test
+  void bareStringInterpolationRoundTrips() {
+    assertEquals("binding = $mod+Return\n", format("binding = $mod+Return"));
+  }
+
+  @Test
+  void ifElseifElseFormatsWithProperIndentation() {
+    assertEquals(
+        "if a then\n    x = 1\nelseif b then\n    x = 2\nelse\n    x = 3\nend\n",
+        format("if a then\nx=1\nelseif b then\nx=2\nelse\nx=3\nend"));
+  }
+
+  @Test
+  void forLoopWithStepFormatsAllThreeExpressions() {
+    assertEquals("for i = 1, 10, 2 do\nend\n", format("for i=1,10,2 do\nend"));
+  }
+
+  @Test
+  void functionDefinitionFormatsParamsCommaSpaceSeparated() {
+    assertEquals("fn service(name, port) {\n}\n", format("fn service(name,port) {\n}"));
+  }
+
+  @Test
+  void scriptBlockIsPrintedByteForByteNeverReformatted() {
+    assertEquals("script {  if   x{y}  }\n", format("script {  if   x{y}  }"));
+  }
+
+  @Test
+  void trailingCommentStaysOnTheSameLine() {
+    assertEquals("port = 8080 # trailing\n", format("port = 8080 # trailing"));
+  }
+
+  @Test
+  void memberCallChainFormatsWithDots() {
+    assertEquals("c = accent.darken(0.2)\n", format("c=accent.darken(0.2)"));
+  }
+}
