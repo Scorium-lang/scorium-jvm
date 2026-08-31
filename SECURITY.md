@@ -28,7 +28,9 @@ containment:
 - Function call depth is bounded by a configurable limit.
 - Includes obey the host's include policy, including cycle detection and
   a default ban on `..` parent traversal and absolute paths, enforced on
-  canonical, symlink-resolved paths.
+  canonical, symlink-resolved paths -- unless the host has installed a
+  custom `IncludeResolver`, which deliberately owns its own path-safety
+  policy instead (cycle detection still applies).
 
 In scope for this policy:
 

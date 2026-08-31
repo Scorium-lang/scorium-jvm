@@ -15,5 +15,41 @@ versions.
   `schema`, `cli`, `kotlin-ext`) targeting Java 21, with google-java-format
   and ktlint enforced via Spotless in CI (Linux/macOS/Windows), and
   `PACKAGE_VERSION`/`SCORIUM_LANGUAGE_VERSION` version constants
-  distinguished from day one. No language core (lexer, parser, evaluator,
-  formatter) yet -- see `docs/ROADMAP.md`.
+  distinguished from day one.
+- Full language core in `core`, ported from `scorium-go`/`scorium-js`:
+  lexer, parser, AST (sealed interfaces + records), evaluator, and
+  canonical formatter. Spans are char-indexed (UTF-16 code units), so no
+  conversion pass is needed to match the tooling contract's UTF-16
+  LSP-style positions.
+- `schema` module: `Schema`/`NodeSchema` fluent builders, `ValueType`
+  (`BuiltinType`/`ListType`/`CustomType`), duplicate-key policy, header
+  validation, and Levenshtein-based typo suggestions for unknown
+  nodes/keys -- matching `scorium-rs`'s `scorium-schema` crate.
+- Conformance harness (`schema`'s test source set) running the full
+  vendored `scorium-spec` `0.2.1` corpus: 55/56 fixtures pass, with the
+  one Lua-required fixture capability-skipped, matching
+  `scorium-js`/`scorium-go`.
+- `cli` module: the `scorium` command (`check`/`parse`/`fmt`/`eval`)
+  matching the shared tooling contract -- `check --json`'s diagnostic
+  envelope, `parse --json`'s `scorium.ast/1` portable tree, `eval --json`'s
+  tagged-value encoding, and exit codes 0/1/2.
+- `kotlin-ext`: idiomatic Kotlin extension functions
+  (`asIntOrNull`/`asStringOrNull`/etc. over `Value`, `String.parseScorium`,
+  `Document.evaluate`, `Path.loadScorium`) and lambda-with-receiver DSLs
+  (`evalOptions { ... }`, `schema { ... }`) over `core`/`schema`. No
+  evaluation or validation logic of its own.
+- `Load.file`/`Load.source` (`core`): a load facade combining parse +
+  evaluate, defaulting `EvalOptions.baseDir` to the source file's own
+  directory.
+- `IncludeResolver` (`core`): a host-supplied alternative to
+  filesystem-backed `include "..."` resolution, for content addressed by
+  URL, held in a database, or open as unsaved editor buffers -- built
+  ahead of a concrete consumer, on explicit request rather than observed
+  friction.
+- `examples/`: the four canonical `.scor` files shared across every port,
+  plus a full runnable embedding example (`examples/embedding`,
+  `./gradlew :examples:embedding:run`).
+- `docs/EMBEDDING.md`, `docs/DIAGNOSTICS.md`, and `docs/API_STABILITY.md`,
+  and a release job in `.github/workflows/ci.yml` that tags and creates a
+  GitHub Release on a `PACKAGE_VERSION` bump, matching `scorium-go`'s
+  process.

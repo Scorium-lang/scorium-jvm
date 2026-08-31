@@ -8,25 +8,30 @@ opening a pull request.
 
 ## Project status and scope
 
-`scorium-jvm` is an early scaffold: the Gradle multi-module layout
-(`core`, `schema`, `cli`, `kotlin-ext`) and toolchain are in place, but the
-language core (lexer, parser, evaluator, formatter) is not implemented
-yet. See `docs/ROADMAP.md` once it exists, or `scorium-spec`'s own
-`ROADMAP.md`, for the family-wide plan. `scorium-go` is this port's
-primary source of truth (itself a clean port of `scorium-js`), not
-`scorium-rs` -- match its structure and behavior, not Rust's.
+`scorium-jvm` is feature-complete for the non-Lua language core: the
+Gradle multi-module layout (`core`, `schema`, `cli`, `kotlin-ext`), lexer,
+parser, AST, evaluator, canonical formatter, schema validator, and CLI
+are all implemented and pass the full vendored `scorium-spec` `0.2.1`
+conformance corpus. See `docs/ROADMAP.md` for what's next, or
+`scorium-spec`'s own `ROADMAP.md` for the family-wide plan. `scorium-go`
+was this port's primary source of truth during porting (itself a clean
+port of `scorium-js`), not `scorium-rs` -- match its structure and
+behavior, not Rust's, when extending existing code.
 
 No `script { }` execution is planned yet -- see
 `scorium-spec/spec/07-conformance-levels.md` for why that's a deliberate,
 not-yet-decided scope boundary shared by every non-Rust implementation, not
 a gap to casually fill.
 
-Good first contributions once the language core lands:
+Good first contributions:
 
 - Bug fixes with a regression test.
 - New test fixtures that exercise documented behavior.
 - Documentation improvements.
 - Clearer diagnostic messages.
+- A real external consumer exercising `schema`, `Load`, `IncludeResolver`,
+  or `kotlin-ext` -- see `docs/API_STABILITY.md`'s stability tiers for
+  why that feedback matters most on this port's newer surface.
 
 Please open an issue before large feature work, so the design can be
 agreed before you invest time in it. `script { }` execution work in
@@ -56,12 +61,10 @@ Before submitting, run from the repository root:
 `spotlessCheck` enforces google-java-format for `.java` sources and
 ktlint for `.kt` sources (including `*.gradle.kts` build files); run
 `./gradlew spotlessApply` to fix violations automatically. `./gradlew
-build` compiles every module and runs its tests. The CI workflow enforces
-the same, on Linux, macOS, and Windows.
-
-Once the conformance harness exists (`schema`'s test source set), it will
-run the full vendored `scorium-spec` `0.2.1` fixture corpus as part of
-`./gradlew build`.
+build` compiles every module, runs its tests, and (via `schema`'s test
+source set) runs the full vendored `scorium-spec` `0.2.1` conformance
+corpus (55/56 fixtures; one Lua-required case is capability-skipped). The
+CI workflow enforces the same, on Linux, macOS, and Windows.
 
 ## Code quality expectations
 
@@ -81,9 +84,11 @@ run the full vendored `scorium-spec` `0.2.1` fixture corpus as part of
 ## Tests
 
 Unit tests live alongside the code they test (`core/src/test/...`,
-`schema/src/test/...`). The shared language corpus will live under
-`schema/src/test/resources/fixtures/` once vendored. When you add a
-feature, add a test that fails without it.
+`schema/src/test/...`, `cli/src/test/...`, `kotlin-ext/src/test/...`).
+The shared language corpus is vendored under
+`schema/src/test/resources/conformance/v0.2.1/` and run by
+`ConformanceTest`. When you add a feature, add a test that fails without
+it.
 
 ## Commit messages and history
 
