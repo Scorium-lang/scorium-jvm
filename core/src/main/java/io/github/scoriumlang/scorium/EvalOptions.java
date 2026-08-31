@@ -51,6 +51,21 @@ public final class EvalOptions {
     return new Builder();
   }
 
+  /**
+   * A builder pre-populated with this instance's values, e.g. to override just {@link #baseDir}.
+   */
+  public Builder toBuilder() {
+    Builder b =
+        builder()
+            .baseDir(baseDir)
+            .includePolicy(includePolicy)
+            .includeResolver(includeResolver)
+            .sandbox(sandbox);
+    hostFunctions.forEach(b::hostFunction);
+    hostValues.forEach(b::hostValue);
+    return b;
+  }
+
   public String baseDir() {
     return baseDir;
   }
