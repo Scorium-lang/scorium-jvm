@@ -1,0 +1,461 @@
+package io.github.scoriumlang.scorium.cli;
+
+import io.github.scoriumlang.scorium.Document;
+import io.github.scoriumlang.scorium.Entry;
+import io.github.scoriumlang.scorium.Eval;
+import io.github.scoriumlang.scorium.EvalOptions;
+import io.github.scoriumlang.scorium.Format;
+import io.github.scoriumlang.scorium.FormatOptions;
+import io.github.scoriumlang.scorium.ParseOptions;
+import io.github.scoriumlang.scorium.Parser;
+import io.github.scoriumlang.scorium.Portable;
+import io.github.scoriumlang.scorium.ScoriumException;
+import io.github.scoriumlang.scorium.SourceSpan;
+import io.github.scoriumlang.scorium.Value;
+import io.github.scoriumlang.scorium.Values;
+import io.github.scoriumlang.scorium.Version;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Command-line front end for the Scorium configuration language, JVM side. Mirrors
+ * scorium-cli's/scorium-js's cli.ts's/scorium-go's subcommands, framing, and {@code --json}/diff
+ * behavior exactly.
+ *
+ * <pre>
+ *   scorium check &lt;file&gt;          parse + evaluate; report diagnostics
+ *   scorium parse &lt;file&gt;          print the parsed syntax tree
+ *   scorium fmt &lt;file&gt;            format a file in place
+ *   scorium fmt --check &lt;file&gt;    exit non-zero if a file isn't formatted
+ *   scorium eval &lt;file&gt;           print the evaluated configuration tree
+ *   scorium eval &lt;file&gt; --json    print it as tagged-value JSON instead
+ * </pre>
+ *
+ * <p>{@code check} and {@code eval} run against a <em>generic</em> runtime: no host functions or
+ * schema are attached, because those are application-specific and a real embedding application
+ * supplies its own.
+ */
+public final class Main {
+
+  private Main() {}
+
+  public static void main(String[] args) {
+    System.exit(run(args));
+  }
+
+  static int run(String[] argv) {
+    if (argv.length == 0) {
+      System.out.println(usage());
+      return 2;
+    }
+    String command = argv[0];
+    String[] rest = java.util.Arrays.copyOfRange(argv, 1, argv.length);
+
+    if (command.equals("--help") || command.equals("-h")) {
+      System.out.println(usage());
+      return 0;
+    }
+    if (command.equals("--version")) {
+      System.out.println(Version.PACKAGE_VERSION);
+      return 0;
+    }
+
+    boolean check = false;
+    boolean jsonOut = false;
+    List<String> positionals = new ArrayList<>();
+    for (String arg : rest) {
+      switch (arg) {
+        case "--check" -> check = true;
+        case "--json" -> jsonOut = true;
+        default -> positionals.add(arg);
+      }
+    }
+    boolean checkFlagValid = !check || command.equals("fmt");
+    boolean jsonFlagValid =
+        !jsonOut || command.equals("check") || command.equals("parse") || command.equals("eval");
+    if (positionals.size() != 1 || !checkFlagValid || !jsonFlagValid) {
+      System.err.printf(
+          "error: invalid usage for %s; expected exactly one <file> and only supported options%n",
+          command);
+      return 2;
+    }
+    String path = positionals.get(0);
+
+    return switch (command) {
+      case "check" -> runCheck(path, jsonOut);
+      case "parse" -> runParse(path, jsonOut);
+      case "fmt" -> runFmt(path, check);
+      case "eval" -> runEval(path, jsonOut);
+      default -> {
+        System.err.printf("error: unknown command `%s`%n%n", command);
+        System.err.println(usage());
+        yield 2;
+      }
+    };
+  }
+
+  private static String usage() {
+    return String.join(
+        "\n",
+        "scorium: check, format, parse, and evaluate .scor configuration files",
+        "",
+        "Usage:",
+        "  scorium check <file>          parse + evaluate; report diagnostics",
+        "  scorium check <file> --json   report a stable machine-readable result",
+        "  scorium parse <file>          print the parsed syntax tree",
+        "  scorium parse <file> --json   print the portable syntax tree contract",
+        "  scorium fmt <file>            format a file in place",
+        "  scorium fmt --check <file>    exit non-zero if a file isn't formatted",
+        "  scorium eval <file>           print the evaluated configuration tree",
+        "  scorium eval <file> --json    print it as tagged-value JSON instead");
+  }
+
+  private static String readSource(String path) {
+    try {
+      return Files.readString(Path.of(path));
+    } catch (IOException e) {
+      System.err.printf("error: cannot read %s: %s%n", path, e.getMessage());
+      return null;
+    }
+  }
+
+  private static void reportError(RuntimeException err, String path) {
+    if (err instanceof ScoriumException se) {
+      System.err.println(se.format());
+      return;
+    }
+    System.err.printf("error: %s: %s%n", path, err.getMessage());
+  }
+
+  // --- check ---------------------------------------------------------------------------------
+
+  private static int runCheck(String path, boolean jsonOut) {
+    String text;
+    try {
+      text = Files.readString(Path.of(path));
+    } catch (IOException readErr) {
+      if (jsonOut) {
+        Map<String, Object> diagnostic = new LinkedHashMap<>();
+        diagnostic.put("code", "scorium::cli::io");
+        diagnostic.put("stage", "cli");
+        diagnostic.put("severity", "error");
+        diagnostic.put("message", readErr.getMessage());
+        diagnostic.put("source", path);
+        diagnostic.put("range", zeroRange());
+        diagnostic.put("related", List.of());
+        printCheckJson(path, false, null, List.of(diagnostic));
+      } else {
+        System.err.printf("error: cannot read %s: %s%n", path, readErr.getMessage());
+      }
+      return 1;
+    }
+
+    Document doc;
+    try {
+      doc = Parser.parse(text, new ParseOptions(path));
+    } catch (ScoriumException e) {
+      if (jsonOut) {
+        printCheckJson(path, false, null, List.of(errorDiagnostic(e, text, path)));
+      } else {
+        reportError(e, path);
+      }
+      return 1;
+    }
+
+    List<Entry> entries;
+    try {
+      entries = Eval.evaluate(doc, EvalOptions.builder().baseDir(parentOr(path, ".")).build());
+    } catch (ScoriumException e) {
+      if (jsonOut) {
+        printCheckJson(path, false, null, List.of(errorDiagnostic(e, text, path)));
+      } else {
+        reportError(e, path);
+      }
+      return 1;
+    }
+
+    if (jsonOut) {
+      printCheckJson(path, true, entries.size(), List.of());
+      return 0;
+    }
+    System.out.printf(
+        "%s: ok (%d entries, generic runtime -- no schema or host functions attached)%n",
+        path, entries.size());
+    return 0;
+  }
+
+  private static void printCheckJson(
+      String path, boolean ok, Integer entries, List<Object> diagnostics) {
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("ok", ok);
+    result.put("language_version", Version.SCORIUM_LANGUAGE_VERSION);
+    result.put("source", path);
+    if (entries != null) {
+      result.put("entries", entries);
+    }
+    result.put("diagnostics", diagnostics);
+    System.out.println(JsonWriter.write(result));
+  }
+
+  private static String diagnosticStage(String code) {
+    String[] parts = code.split("::");
+    return parts.length >= 3 ? parts[1] : "cli";
+  }
+
+  private static Map<String, Object> zeroRange() {
+    Map<String, Object> zero = new LinkedHashMap<>();
+    zero.put("line", 0);
+    zero.put("character", 0);
+    Map<String, Object> range = new LinkedHashMap<>();
+    range.put("start", zero);
+    range.put("end", Map.of("line", 0, "character", 0));
+    return range;
+  }
+
+  /**
+   * Zero-based, UTF-16-code-unit {@code {line, character}} position, per the tooling contract's
+   * LSP-style ranges. No boundary-clamping or UTF-16-re-encoding pass is needed here the way
+   * scorium-go's {@code utf16Position} needs one -- {@code SourceSpan} is already a Java {@code
+   * char} (UTF-16 code unit) offset.
+   */
+  private static Map<String, Object> positionJson(String text, int offset) {
+    int clamped = Math.max(0, Math.min(offset, text.length()));
+    String prefix = text.substring(0, clamped).replace("\r\n", "\n");
+    int line = 0;
+    int lineStart = 0;
+    for (int i = 0; i < prefix.length(); i++) {
+      if (prefix.charAt(i) == '\n') {
+        line++;
+        lineStart = i + 1;
+      }
+    }
+    Map<String, Object> position = new LinkedHashMap<>();
+    position.put("line", line);
+    position.put("character", prefix.length() - lineStart);
+    return position;
+  }
+
+  private static Map<String, Object> errorDiagnostic(
+      RuntimeException err, String text, String path) {
+    Map<String, Object> diagnostic = new LinkedHashMap<>();
+    if (err instanceof ScoriumException se) {
+      String diagnosticText = se.sourceText() != null ? se.sourceText() : text;
+      String diagnosticSource = se.sourceName() != null ? se.sourceName() : path;
+      SourceSpan span = se.span();
+      int start = span != null ? span.start() : 0;
+      int end = span != null ? span.end() : 0;
+      Map<String, Object> range = new LinkedHashMap<>();
+      range.put("start", positionJson(diagnosticText, start));
+      range.put("end", positionJson(diagnosticText, end));
+      diagnostic.put("code", se.code());
+      diagnostic.put("stage", diagnosticStage(se.code()));
+      diagnostic.put("severity", "error");
+      diagnostic.put("message", se.getMessage());
+      diagnostic.put("source", diagnosticSource);
+      diagnostic.put("range", range);
+      diagnostic.put("related", List.of());
+      return diagnostic;
+    }
+    diagnostic.put("code", "scorium::cli::runtime");
+    diagnostic.put("stage", "cli");
+    diagnostic.put("severity", "error");
+    diagnostic.put("message", err.getMessage());
+    diagnostic.put("source", path);
+    diagnostic.put("range", zeroRange());
+    diagnostic.put("related", List.of());
+    return diagnostic;
+  }
+
+  private static String parentOr(String path, String fallback) {
+    Path parent = Path.of(path).toAbsolutePath().getParent();
+    return parent != null ? parent.toString() : fallback;
+  }
+
+  // --- parse -----------------------------------------------------------------------------
+
+  private static int runParse(String path, boolean jsonOut) {
+    String text = readSource(path);
+    if (text == null) {
+      return 1;
+    }
+    Document doc;
+    try {
+      doc = Parser.parse(text, new ParseOptions(path));
+    } catch (ScoriumException e) {
+      reportError(e, path);
+      return 1;
+    }
+    if (jsonOut) {
+      System.out.println(JsonWriter.write(Portable.toPortable(doc)));
+    } else {
+      System.out.println(doc);
+    }
+    return 0;
+  }
+
+  // --- fmt -------------------------------------------------------------------------------
+
+  private static int runFmt(String path, boolean check) {
+    String text = readSource(path);
+    if (text == null) {
+      return 1;
+    }
+    Document doc;
+    try {
+      doc = Parser.parse(text, new ParseOptions(path));
+    } catch (ScoriumException e) {
+      reportError(e, path);
+      return 1;
+    }
+    String formatted = Format.format(doc, new FormatOptions(4));
+    if (check) {
+      if (formatted.equals(text)) {
+        return 0;
+      }
+      System.err.printf("%s: not formatted (run `scorium fmt %s` to fix)%n", path, path);
+      FormatDiff.print(System.out, System.err, text, formatted);
+      return 1;
+    }
+    try {
+      Files.writeString(Path.of(path), formatted);
+    } catch (IOException e) {
+      System.err.printf("error: cannot write %s: %s%n", path, e.getMessage());
+      return 1;
+    }
+    System.out.printf("%s: formatted%n", path);
+    return 0;
+  }
+
+  // --- eval ------------------------------------------------------------------------------
+
+  private static int runEval(String path, boolean jsonOut) {
+    String text = readSource(path);
+    if (text == null) {
+      return 1;
+    }
+    Document doc;
+    try {
+      doc = Parser.parse(text, new ParseOptions(path));
+    } catch (ScoriumException e) {
+      reportError(e, path);
+      return 1;
+    }
+    List<Entry> entries;
+    try {
+      entries = Eval.evaluate(doc, EvalOptions.builder().baseDir(parentOr(path, ".")).build());
+    } catch (ScoriumException e) {
+      reportError(e, path);
+      return 1;
+    }
+    if (jsonOut) {
+      Map<String, Object> encoded = new LinkedHashMap<>();
+      encoded.put("type", "entries");
+      encoded.put("value", entriesToJson(entries));
+      System.out.println(JsonWriter.write(encoded));
+      return 0;
+    }
+    printEntries(entries, 0);
+    System.err.printf(
+        "(evaluated against the generic runtime: %d entries; host functions and schema validation require an embedding application)%n",
+        entries.size());
+    return 0;
+  }
+
+  /** An indented, human-readable outline, not the raw AST/entry structure. */
+  private static void printEntries(List<Entry> entries, int depth) {
+    String indent = "  ".repeat(depth);
+    for (Entry e : entries) {
+      switch (e) {
+        case Entry.LeafEntry(String key, Value value, var ignoredSpan) ->
+            System.out.printf("%s%s = %s%n", indent, key, Values.toDisplayForm(value));
+        case Entry.NodeEntry(String name, String header, List<Entry> children, var ignoredSpan) -> {
+          if (header != null) {
+            System.out.printf("%s%s %s {%n", indent, name, header);
+          } else {
+            System.out.printf("%s%s {%n", indent, name);
+          }
+          printEntries(children, depth + 1);
+          System.out.printf("%s}%n", indent);
+        }
+        case Entry.HostCallEntry(
+                String name,
+                List<Value> args,
+                var ignoredResult,
+                var ignoredSpan) -> {
+          String joined =
+              args.stream().map(Values::toDisplayForm).reduce((a, b) -> a + ", " + b).orElse("");
+          System.out.printf("%s%s(%s)%n", indent, name, joined);
+        }
+        case Entry.IncludeEntry(String path, var ignoredSpan) ->
+            System.out.printf("%sinclude \"%s\"%n", indent, path);
+      }
+    }
+  }
+
+  /**
+   * The same tagged-value JSON scheme scorium-spec's conformance fixtures use, matching every other
+   * port's {@code eval --json} in shape.
+   */
+  private static List<Object> entriesToJson(List<Entry> entries) {
+    return entries.stream().map(Main::entryToJson).map(Object.class::cast).toList();
+  }
+
+  private static Map<String, Object> entryToJson(Entry entry) {
+    return switch (entry) {
+      case Entry.LeafEntry(String key, Value value, var ignoredSpan) -> {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("kind", "leaf");
+        m.put("key", key);
+        m.put("value", valueToJson(value));
+        yield m;
+      }
+      case Entry.NodeEntry(String name, String header, List<Entry> children, var ignoredSpan) -> {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("kind", "node");
+        m.put("name", name);
+        m.put("header", header);
+        m.put("children", entriesToJson(children));
+        yield m;
+      }
+      case Entry.IncludeEntry(String path, var ignoredSpan) -> {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("kind", "include");
+        m.put("path", path);
+        yield m;
+      }
+      case Entry.HostCallEntry(String name, List<Value> args, Value result, var ignoredSpan) -> {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("kind", "hostCall");
+        m.put("name", name);
+        m.put("args", args.stream().map(Main::valueToJson).map(Object.class::cast).toList());
+        m.put("result", valueToJson(result));
+        yield m;
+      }
+    };
+  }
+
+  private static Map<String, Object> valueToJson(Value value) {
+    return switch (value) {
+      case Value.IntValue(long n) -> Map.of("type", "int", "value", Long.toString(n));
+      case Value.FloatValue(double f) ->
+          Map.of("type", "float", "value", Values.formatFloatTagged(f));
+      case Value.BoolValue(boolean b) -> Map.of("type", "bool", "value", b);
+      case Value.NilValue ignored -> Map.of("type", "nil");
+      case Value.StringValue(String s) -> Map.of("type", "string", "value", s);
+      case Value.ColorValue color -> Map.of("type", "color", "value", Values.colorToHex8(color));
+      case Value.DurationValue duration ->
+          Map.of("type", "duration", "value", Values.durationToString(duration));
+      case Value.ListValue(List<Value> items) ->
+          Map.of(
+              "type",
+              "list",
+              "value",
+              items.stream().map(Main::valueToJson).map(Object.class::cast).toList());
+    };
+  }
+}
