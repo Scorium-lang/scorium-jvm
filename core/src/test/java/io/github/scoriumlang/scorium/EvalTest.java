@@ -1,0 +1,306 @@
+package io.github.scoriumlang.scorium;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class EvalTest {
+
+  private static List<Entry> eval(String src) {
+    return Eval.evaluate(Parser.parse(src, ParseOptions.DEFAULT), EvalOptions.DEFAULT);
+  }
+
+  private static List<Entry> eval(String src, EvalOptions options) {
+    return Eval.evaluate(Parser.parse(src, ParseOptions.DEFAULT), options);
+  }
+
+  private static Value leaf(List<Entry> entries, String key) {
+    for (Entry e : entries) {
+      if (e instanceof Entry.LeafEntry(String k, Value v, SourceSpan ignored) && k.equals(key)) {
+        return v;
+      }
+    }
+    throw new AssertionError("no leaf named `" + key + "`");
+  }
+
+  private static Entry.NodeEntry node(List<Entry> entries, String name) {
+    for (Entry e : entries) {
+      if (e instanceof Entry.NodeEntry n && n.name().equals(name)) {
+        return n;
+      }
+    }
+    throw new AssertionError("no node named `" + name + "`");
+  }
+
+  @Test
+  void basicNodeAndLeaves() {
+    List<Entry> entries = eval("server {\n    port = 8080\n    enabled = true\n}");
+    Entry.NodeEntry server = node(entries, "server");
+    assertEquals(new Value.IntValue(8080), leaf(server.children(), "port"));
+    assertEquals(new Value.BoolValue(true), leaf(server.children(), "enabled"));
+  }
+
+  @Test
+  void variableAndInterpolation() {
+    List<Entry> entries = eval("@mod = SUPER\nbinding = $mod+Return");
+    assertEquals(new Value.StringValue("SUPER+Return"), leaf(entries, "binding"));
+  }
+
+  @Test
+  void undefinedInterpolationIsAnError() {
+    EvalException e = assertThrows(EvalException.class, () -> eval("binding = $nope+Return"));
+    assertEquals("scorium::eval::undefined_interpolation", e.code());
+  }
+
+  @Test
+  void arithmeticExpression() {
+    List<Entry> entries = eval("@base_port = 8000\nport = base_port + 1");
+    assertEquals(new Value.IntValue(8001), leaf(entries, "port"));
+  }
+
+  @Test
+  void integerOverflowIsADiagnosticNotAPanic() {
+    EvalException e =
+        assertThrows(EvalException.class, () -> eval("value = 9223372036854775807 + 1"));
+    assertEquals("scorium::eval::arithmetic_overflow", e.code());
+  }
+
+  @Test
+  void conditionTrueAndFalseBranches() {
+    EvalOptions prod =
+        EvalOptions.builder().hostValue("environment", new Value.StringValue("production")).build();
+    List<Entry> trueEntries =
+        eval(
+            "if environment == production then\n    workers = 8\nelse\n    workers = 2\nend", prod);
+    assertEquals(new Value.IntValue(8), leaf(trueEntries, "workers"));
+
+    EvalOptions staging =
+        EvalOptions.builder().hostValue("environment", new Value.StringValue("staging")).build();
+    List<Entry> falseEntries =
+        eval(
+            "if environment == production then\n    workers = 8\nelse\n    workers = 2\nend",
+            staging);
+    assertEquals(new Value.IntValue(2), leaf(falseEntries, "workers"));
+  }
+
+  @Test
+  void forLoopGeneratesSiblings() {
+    List<Entry> entries =
+        eval(
+            "for i = 1, 3 do\n    server {\n        name = node-$i\n        index = i\n    }\nend");
+    List<Entry.NodeEntry> servers =
+        entries.stream()
+            .filter(e -> e instanceof Entry.NodeEntry n && n.name().equals("server"))
+            .map(e -> (Entry.NodeEntry) e)
+            .toList();
+    assertEquals(3, servers.size());
+    assertEquals(new Value.StringValue("node-1"), leaf(servers.get(0).children(), "name"));
+    assertEquals(new Value.IntValue(1), leaf(servers.get(0).children(), "index"));
+    assertEquals(new Value.IntValue(3), leaf(servers.get(2).children(), "index"));
+  }
+
+  @Test
+  void whileLoopTerminates() {
+    List<Entry> entries =
+        eval(
+            "local n = 0\nwhile n < 3 do\n    item {\n        value = n\n    }\n    n = n + 1\nend");
+    long count =
+        entries.stream()
+            .filter(e -> e instanceof Entry.NodeEntry n && n.name().equals("item"))
+            .count();
+    assertEquals(3, count);
+  }
+
+  @Test
+  void functionDefinitionAndCall() {
+    List<Entry> entries =
+        eval(
+            """
+        fn service(name, port) {
+            service {
+                id = $name
+                port = port
+            }
+        }
+        service(web, 8080)
+        """);
+    Entry.NodeEntry svc = node(entries, "service");
+    assertEquals(new Value.StringValue("web"), leaf(svc.children(), "id"));
+    assertEquals(new Value.IntValue(8080), leaf(svc.children(), "port"));
+  }
+
+  @Test
+  void returnOutsideAFunctionIsAnError() {
+    EvalException e = assertThrows(EvalException.class, () -> eval("return 1"));
+    assertEquals("scorium::eval::return_outside_function", e.code());
+  }
+
+  @Test
+  void returnInsideNestedNodeExitsTheFunctionWithoutEmittingTheNode() {
+    List<Entry> entries =
+        eval(
+            """
+        fn answer() {
+            discarded {
+                return 7
+                unreachable = true
+            }
+            unreachable = true
+        }
+        result = answer()
+        """);
+    assertEquals(new Value.IntValue(7), leaf(entries, "result"));
+    assertFalse(
+        entries.stream()
+            .anyMatch(e -> e instanceof Entry.NodeEntry n && n.name().equals("discarded")));
+    assertFalse(
+        entries.stream()
+            .anyMatch(e -> e instanceof Entry.LeafEntry l && l.key().equals("unreachable")));
+  }
+
+  @Test
+  void leafKeyMatchingAFnParameterStillEmitsALeaf() {
+    // `port` is both the fn's parameter name and a leaf key -- the leaf
+    // must win here, not a silent no-op self-reassignment.
+    List<Entry> entries =
+        eval(
+            """
+        fn service(port) {
+            service {
+                port = port
+            }
+        }
+        service(8080)
+        """);
+    Entry.NodeEntry svc = node(entries, "service");
+    assertEquals(new Value.IntValue(8080), leaf(svc.children(), "port"));
+  }
+
+  @Test
+  void colorDarkenMethod() {
+    List<Entry> entries = eval("c = #ff0000ff.darken(0.5)");
+    assertEquals(new Value.ColorValue(128, 0, 0, 255), leaf(entries, "c"));
+  }
+
+  @Test
+  void colorMethodsRejectWrongArgCount() {
+    EvalException e = assertThrows(EvalException.class, () -> eval("c = #ff0000.darken(0.1, 0.2)"));
+    assertEquals("scorium::eval::type_error", e.code());
+  }
+
+  @Test
+  void hostFunctionCallViaRegistry() {
+    EvalOptions options =
+        EvalOptions.builder()
+            .hostFunction("log", args -> new Value.StringValue("logged " + args.size()))
+            .build();
+    List<Entry> entries = eval("log(\"hi\", 1)", options);
+    Entry.HostCallEntry call = assertInstanceOf(Entry.HostCallEntry.class, entries.get(0));
+    assertEquals("log", call.name());
+    assertEquals(new Value.StringValue("logged 2"), call.result());
+  }
+
+  @Test
+  void unknownFunctionIsAnError() {
+    EvalException e = assertThrows(EvalException.class, () -> eval("value = nope()"));
+    assertEquals("scorium::eval::unknown_function", e.code());
+  }
+
+  @Test
+  void scriptBlockRaisesScriptErrorNotSilentSkip() {
+    EvalException e = assertThrows(EvalException.class, () -> eval("script {\nx = 1\n}"));
+    assertEquals("scorium::eval::script_error", e.code());
+  }
+
+  @Test
+  void divisionByZeroIsExplicit() {
+    EvalException e = assertThrows(EvalException.class, () -> eval("result = 1 / 0"));
+    assertEquals("scorium::eval::division_by_zero", e.code());
+  }
+
+  @Test
+  void loopBudgetExceeded() {
+    EvalOptions options = EvalOptions.builder().sandbox(new SandboxOptions(100, 256)).build();
+    EvalException e = assertThrows(EvalException.class, () -> eval("while true do\nend", options));
+    assertEquals("scorium::eval::loop_budget_exceeded", e.code());
+  }
+
+  @Test
+  void callDepthExceeded() {
+    EvalOptions options = EvalOptions.builder().sandbox(new SandboxOptions(1_000_000, 16)).build();
+    EvalException e =
+        assertThrows(
+            EvalException.class,
+            () -> eval("fn recurse() {\n    recurse()\n}\nrecurse()", options));
+    assertEquals("scorium::eval::call_depth_exceeded", e.code());
+  }
+
+  @Test
+  void includeMergesTheIncludedFilesDefinitionsIntoTheIncluder(@TempDir Path dir)
+      throws IOException {
+    Files.writeString(dir.resolve("theme.scor"), "@accent = teal\n");
+    EvalOptions options = EvalOptions.builder().baseDir(dir.toString()).build();
+    List<Entry> entries = eval("include \"theme.scor\"\ncolor_name = $accent", options);
+    Entry.IncludeEntry include = assertInstanceOf(Entry.IncludeEntry.class, entries.get(0));
+    assertEquals("theme.scor", include.path());
+    assertEquals(new Value.StringValue("teal"), leaf(entries, "color_name"));
+  }
+
+  @Test
+  void includeCycleIsDetected(@TempDir Path dir) throws IOException {
+    Files.writeString(dir.resolve("a.scor"), "include \"b.scor\"");
+    Files.writeString(dir.resolve("b.scor"), "include \"a.scor\"");
+    EvalOptions options = EvalOptions.builder().baseDir(dir.toString()).build();
+    EvalException e = assertThrows(EvalException.class, () -> eval("include \"b.scor\"", options));
+    assertEquals("scorium::eval::include_cycle", e.code());
+  }
+
+  @Test
+  void defaultIncludePolicyRejectsParentTraversal() {
+    EvalException e = assertThrows(EvalException.class, () -> eval("include \"../secret.scor\""));
+    assertEquals("scorium::eval::include_path_denied", e.code());
+  }
+
+  @Test
+  void includesCanBeDisabledByTheHost() {
+    EvalOptions options =
+        EvalOptions.builder().includePolicy(new IncludePolicy(false, false)).build();
+    EvalException e =
+        assertThrows(EvalException.class, () -> eval("include \"anything.scor\"", options));
+    assertEquals("scorium::eval::includes_disabled", e.code());
+  }
+
+  @Test
+  void identifierResolutionStep3SiblingLeafBeatsStep4HostValue() {
+    EvalOptions options =
+        EvalOptions.builder().hostValue("name", new Value.StringValue("host")).build();
+    List<Entry> entries = eval("name = actual\nresult = name", options);
+    assertEquals(new Value.StringValue("actual"), leaf(entries, "name"));
+    // `result = name` resolves the sibling leaf emitted just above (step 3), not the host value
+    // (step 4).
+    assertEquals(new Value.StringValue("actual"), leaf(entries, "result"));
+  }
+
+  @Test
+  void identifierResolutionStep4HostValueBeatsStep5LiteralFallback() {
+    EvalOptions options =
+        EvalOptions.builder().hostValue("environment", new Value.StringValue("production")).build();
+    List<Entry> entries = eval("known = environment\nunknown = totally_unbound_name", options);
+    assertEquals(new Value.StringValue("production"), leaf(entries, "known"));
+    assertEquals(new Value.StringValue("totally_unbound_name"), leaf(entries, "unknown"));
+  }
+
+  @Test
+  void trueDivisionOfIntegersAlwaysProducesAFloat() {
+    List<Entry> entries = eval("result = 4 / 2");
+    assertEquals(new Value.FloatValue(2.0), leaf(entries, "result"));
+  }
+}

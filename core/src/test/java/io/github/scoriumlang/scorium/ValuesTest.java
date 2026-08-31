@@ -1,0 +1,116 @@
+package io.github.scoriumlang.scorium;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.junit.jupiter.api.Test;
+
+class ValuesTest {
+
+  @Test
+  void integerOverflowThrowsInsteadOfWrapping() {
+    EvalException e =
+        assertThrows(
+            EvalException.class,
+            () ->
+                Values.arith(BinOp.ADD, new Value.IntValue(Long.MAX_VALUE), new Value.IntValue(1)));
+    assertEquals("scorium::eval::arithmetic_overflow", e.code());
+  }
+
+  @Test
+  void minimumIntegerModuloNegativeOneIsZeroNotOverflow() {
+    Value result =
+        Values.arith(BinOp.MOD, new Value.IntValue(Long.MIN_VALUE), new Value.IntValue(-1));
+    assertEquals(new Value.IntValue(0), result);
+  }
+
+  @Test
+  void integerDivisionAlwaysProducesAFloat() {
+    Value result = Values.arith(BinOp.DIV, new Value.IntValue(4), new Value.IntValue(2));
+    assertEquals(new Value.FloatValue(2.0), result);
+  }
+
+  @Test
+  void divisionByZeroIsExplicit() {
+    EvalException e =
+        assertThrows(
+            EvalException.class,
+            () -> Values.arith(BinOp.DIV, new Value.IntValue(1), new Value.IntValue(0)));
+    assertEquals("scorium::eval::division_by_zero", e.code());
+  }
+
+  @Test
+  void euclideanModuloIsAlwaysNonNegative() {
+    assertEquals(
+        new Value.IntValue(2),
+        Values.arith(BinOp.MOD, new Value.IntValue(-1), new Value.IntValue(3)));
+  }
+
+  @Test
+  void mixedIntFloatComparisonDoesNotRoundLargeIntegers() {
+    // 2^53 + 1 is not exactly representable as a double -- comparing the
+    // exact Int against the nearest Float must not silently round the
+    // integer down to match.
+    boolean equal =
+        Values.runtimeEquals(
+            new Value.IntValue(9007199254740993L), new Value.FloatValue(9007199254740992.0));
+    assertFalse(equal);
+    boolean greater =
+        Values.compare(
+            BinOp.GT,
+            new Value.IntValue(9007199254740993L),
+            new Value.FloatValue(9007199254740992.0));
+    assertTrue(greater);
+  }
+
+  @Test
+  void nanIsUnequalToItselfForRuntimeEquals() {
+    assertFalse(
+        Values.runtimeEquals(new Value.FloatValue(Double.NaN), new Value.FloatValue(Double.NaN)));
+  }
+
+  @Test
+  void nanComparisonsAreAlwaysFalse() {
+    assertFalse(
+        Values.compare(BinOp.LT, new Value.FloatValue(Double.NaN), new Value.FloatValue(1.0)));
+    assertFalse(
+        Values.compare(BinOp.GT, new Value.FloatValue(Double.NaN), new Value.FloatValue(1.0)));
+  }
+
+  @Test
+  void intAndFloatCrossTypeEqualityIsExact() {
+    assertTrue(Values.runtimeEquals(new Value.IntValue(2), new Value.FloatValue(2.0)));
+    assertFalse(Values.runtimeEquals(new Value.IntValue(2), new Value.FloatValue(2.5)));
+  }
+
+  @Test
+  void colorRendersAsUppercaseEightDigitHex() {
+    assertEquals("#FF00AAFF", Values.colorToHex8(new Value.ColorValue(255, 0, 170, 255)));
+  }
+
+  @Test
+  void durationRendersInSourceStyle() {
+    assertEquals("600ms", Values.durationToString(new Value.DurationValue(600, DurationUnit.MS)));
+    assertEquals("1.5s", Values.durationToString(new Value.DurationValue(1.5, DurationUnit.S)));
+  }
+
+  @Test
+  void nilIsFalsyEverythingElseIsTruthy() {
+    assertFalse(Values.isTruthy(new Value.NilValue()));
+    assertFalse(Values.isTruthy(new Value.BoolValue(false)));
+    assertTrue(Values.isTruthy(new Value.BoolValue(true)));
+    assertTrue(Values.isTruthy(new Value.IntValue(0)));
+    assertTrue(Values.isTruthy(new Value.StringValue("")));
+  }
+
+  @Test
+  void incomparableTypesThrowTypeError() {
+    EvalException e =
+        assertThrows(
+            EvalException.class,
+            () -> Values.compare(BinOp.LT, new Value.StringValue("a"), new Value.IntValue(1)));
+    assertEquals("scorium::eval::type_error", e.code());
+  }
+}

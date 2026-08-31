@@ -1,0 +1,636 @@
+package io.github.scoriumlang.scorium;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Evaluates the full language core (scorium-spec §1-3, §6) except {@code script {}} -- see
+ * README.md "Current scope". Ported from scorium-go's {@code eval.go}; see {@link EvalContext} for
+ * the mutable-state design this relies on.
+ */
+public final class Eval {
+
+  private Eval() {}
+
+  public static List<Entry> evaluate(Document doc, EvalOptions options) {
+    EvalOptions opts = options == null ? EvalOptions.DEFAULT : options;
+    SandboxOptions sandbox = opts.sandbox();
+    String baseDir = opts.baseDir();
+    if (baseDir == null) {
+      baseDir = System.getProperty("user.dir");
+    }
+    SourceFile source = doc.source() != null ? doc.source() : new SourceFile("<input>", "");
+    List<Map<String, Binding>> locals = new ArrayList<>();
+    locals.add(new LinkedHashMap<>());
+    List<Entry> sink = new ArrayList<>();
+    EvalContext ctx =
+        new EvalContext(
+            source,
+            new LinkedHashMap<>(),
+            locals,
+            new LinkedHashMap<>(),
+            opts.hostFunctions(),
+            opts.hostValues(),
+            sink,
+            baseDir,
+            List.of(),
+            opts.includePolicy(),
+            sandbox.maxLoopIterations(),
+            sandbox.maxFunctionCallDepth(),
+            new EvalBudget());
+    Flow f = evalItems(doc.items(), ctx);
+    if (f instanceof Flow.Return ret) {
+      SourceSpan span = ret.span() != null ? ret.span() : new SourceSpan(0, 1);
+      throw new EvalException(
+          "scorium::eval::return_outside_function",
+          "`return` is only valid inside a Scorium function",
+          ctx.source,
+          span);
+    }
+    return sink;
+  }
+
+  private static Flow evalItems(List<Item> items, EvalContext ctx) {
+    for (Item item : items) {
+      Flow f = evalItem(item, ctx);
+      if (f instanceof Flow.Return) {
+        return f;
+      }
+    }
+    return Flow.NORMAL;
+  }
+
+  /**
+   * Runs {@code body} with a fresh, popped-after block scope (node bodies, if/while bodies) -- so a
+   * {@code local} declared inside doesn't leak to siblings evaluated afterward.
+   */
+  private static Flow evalBlockScoped(List<Item> body, EvalContext ctx) {
+    ctx.locals.add(new LinkedHashMap<>());
+    try {
+      return evalItems(body, ctx);
+    } finally {
+      ctx.locals.remove(ctx.locals.size() - 1);
+    }
+  }
+
+  private static Value resolveLocal(EvalContext ctx, String name) {
+    for (int idx = ctx.locals.size() - 1; idx >= 0; idx--) {
+      Binding b = ctx.locals.get(idx).get(name);
+      if (b != null) {
+        return b.value;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * §1 resolution step 3: a leaf emitted earlier in the *same* body ({@code ctx.sink} is swapped
+   * per node body, so this never reaches an ancestor body). Most recent match wins if a key
+   * repeats.
+   */
+  private static Value resolveSiblingLeaf(EvalContext ctx, String name) {
+    List<Entry> sink = ctx.sink;
+    for (int idx = sink.size() - 1; idx >= 0; idx--) {
+      if (sink.get(idx) instanceof Entry.LeafEntry(String key, Value value, SourceSpan ignored)
+          && key.equals(name)) {
+        return value;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Whether {@code name} resolves to anything bindable (steps 1-4 of §1). Used to decide the
+   * uncalled-member fallback-to-string rule.
+   */
+  private static boolean isBound(EvalContext ctx, String name) {
+    return resolveLocal(ctx, name) != null
+        || ctx.atVars.containsKey(name)
+        || resolveSiblingLeaf(ctx, name) != null
+        || ctx.hostValues.containsKey(name);
+  }
+
+  /**
+   * §1's leaf-reassignment rule: only a {@code local} binding is updated in place; a param/loop-var
+   * binding of the same name is NOT reassigned (the leaf still emits). Stops at the first
+   * (innermost) match either way -- lexical shadowing.
+   */
+  private static boolean setLocalIfExists(EvalContext ctx, String name, Value value) {
+    for (int idx = ctx.locals.size() - 1; idx >= 0; idx--) {
+      Binding b = ctx.locals.get(idx).get(name);
+      if (b != null) {
+        if (!b.reassignable) {
+          return false;
+        }
+        b.value = value;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static Flow evalItem(Item item, EvalContext ctx) {
+    try {
+      return evalItemInner(item, ctx);
+    } catch (ScoriumException e) {
+      e.attachContext(ctx.source, item.span());
+      throw e;
+    }
+  }
+
+  private static Flow evalItemInner(Item item, EvalContext ctx) {
+    SourceSpan span = item.span();
+    return switch (item.kind()) {
+      case ItemKind.VarDef(String name, Expr value) -> {
+        ctx.atVars.put(name, evalExpr(value, ctx));
+        yield Flow.NORMAL;
+      }
+      case ItemKind.LocalStmt(String name, Expr value) -> {
+        ctx.currentFrame().put(name, new Binding(evalExpr(value, ctx), true));
+        yield Flow.NORMAL;
+      }
+      case ItemKind.LeafDecl(String key, Expr value) -> {
+        Value v = evalExpr(value, ctx);
+        if (!setLocalIfExists(ctx, key, v)) {
+          ctx.sink.add(new Entry.LeafEntry(key, v, span));
+        }
+        yield Flow.NORMAL;
+      }
+      case ItemKind.NodeDecl(String name, HeaderValue header, List<Item> body) -> {
+        String headerText = header != null ? header.text() : null;
+        List<Entry> children = new ArrayList<>();
+        EvalContext childCtx = new EvalContext(ctx);
+        childCtx.sink = children;
+        Flow f = evalBlockScoped(body, childCtx);
+        if (f instanceof Flow.Return) {
+          yield f;
+        }
+        ctx.sink.add(new Entry.NodeEntry(name, headerText, children, span));
+        yield Flow.NORMAL;
+      }
+      case ItemKind.FnDef fn -> {
+        ctx.functions.put(fn.name(), fn);
+        yield Flow.NORMAL;
+      }
+      case ItemKind.ScriptBlock ignored ->
+          // Explicit-error requirement (scorium-spec §1/§5): a build that
+          // doesn't embed Lua must raise a clear diagnostic on script{},
+          // never silently skip it or treat the body as a no-op.
+          throw new EvalException(
+              "scorium::eval::script_error",
+              "script {} execution is not implemented in scorium-jvm (no Lua VM embedded; see scorium-spec §7, still unapproved)");
+      case ItemKind.IncludeStmt(Expr path) -> {
+        Value pathVal = evalExpr(path, ctx);
+        if (!(pathVal instanceof Value.StringValue(String pathStr))) {
+          throw new EvalException(
+              "scorium::eval::type_error",
+              "an include path must be a string, found " + Values.typeName(pathVal));
+        }
+        yield execInclude(pathStr, ctx, span);
+      }
+      case ItemKind.ExprStmt(Expr expr) -> {
+        execCallStmt(expr, span, ctx);
+        yield Flow.NORMAL;
+      }
+      case ItemKind.IfStmt(
+              Expr cond,
+              List<Item> thenBody,
+              List<IfBranch> elifs,
+              List<Item> elseBody,
+              boolean hasElse) -> {
+        if (evalTruthy(cond, ctx)) {
+          yield evalBlockScoped(thenBody, ctx);
+        }
+        for (IfBranch branch : elifs) {
+          if (evalTruthy(branch.cond(), ctx)) {
+            yield evalBlockScoped(branch.body(), ctx);
+          }
+        }
+        yield hasElse ? evalBlockScoped(elseBody, ctx) : Flow.NORMAL;
+      }
+      case ItemKind.ForStmt forStmt -> evalFor(forStmt, ctx);
+      case ItemKind.WhileStmt(Expr cond, List<Item> body) -> {
+        while (evalTruthy(cond, ctx)) {
+          checkLoopBudget(ctx);
+          Flow f = evalBlockScoped(body, ctx);
+          if (f instanceof Flow.Return) {
+            yield f;
+          }
+        }
+        yield Flow.NORMAL;
+      }
+      case ItemKind.ReturnStmt(Expr value) -> {
+        Value v = value == null ? new Value.NilValue() : evalExpr(value, ctx);
+        yield new Flow.Return(v, span);
+      }
+    };
+  }
+
+  private static boolean evalTruthy(Expr expr, EvalContext ctx) {
+    return Values.isTruthy(evalExpr(expr, ctx));
+  }
+
+  private static Flow evalFor(ItemKind.ForStmt it, EvalContext ctx) {
+    double startN = Values.requireNumber(evalExpr(it.start(), ctx));
+    double stopN = Values.requireNumber(evalExpr(it.stop(), ctx));
+    double stepN = it.step() != null ? Values.requireNumber(evalExpr(it.step(), ctx)) : 1.0;
+    if (stepN == 0) {
+      throw new EvalException("scorium::eval::type_error", "a `for` step of 0 is invalid");
+    }
+    for (double i = startN; (stepN > 0 && i <= stopN) || (stepN < 0 && i >= stopN); i += stepN) {
+      checkLoopBudget(ctx);
+      Value loopVal =
+          (i == Math.floor(i) && !Double.isInfinite(i))
+              ? new Value.IntValue((long) i)
+              : new Value.FloatValue(i);
+      ctx.locals.add(new LinkedHashMap<>(Map.of(it.varName(), new Binding(loopVal, false))));
+      Flow f;
+      try {
+        f = evalItems(it.body(), ctx);
+      } finally {
+        ctx.locals.remove(ctx.locals.size() - 1);
+      }
+      if (f instanceof Flow.Return) {
+        return f;
+      }
+    }
+    return Flow.NORMAL;
+  }
+
+  /**
+   * Handles a standalone call statement (always a {@link Expr.Call} -- the parser doesn't accept
+   * any other shape at statement position). A call to a <em>host</em> function (not a Scorium
+   * {@code fn}) emits a hostCall entry recording its name, arguments, and result; anything else (a
+   * Scorium {@code fn} call, whose body already emits its own entries) is just evaluated for its
+   * side effect.
+   */
+  private static void execCallStmt(Expr expr, SourceSpan span, EvalContext ctx) {
+    if (expr instanceof Expr.Call(Expr callee, List<Expr> argExprs)
+        && callee instanceof Expr.Ident(String name)
+        && !ctx.functions.containsKey(name)
+        && ctx.hostFunctions.get(name) instanceof HostFunction hostFn) {
+      List<Value> args = evalExprs(argExprs, ctx);
+      Value result;
+      try {
+        result = hostFn.call(args);
+      } catch (RuntimeException e) {
+        throw new EvalException("scorium::eval::type_error", e.getMessage());
+      }
+      ctx.sink.add(new Entry.HostCallEntry(name, args, result, span));
+      return;
+    }
+    evalExpr(
+        expr, ctx); // side effect only: any entries the callee's body produces land in ctx.sink
+  }
+
+  /**
+   * Enforces path containment (scorium-spec §6): reject a textual {@code ..}/absolute path
+   * outright, then -- independently, since a purely relative path can still escape through a
+   * symlink -- canonicalize both the include root and the resolved target and require containment
+   * via {@link Path#startsWith}, which (unlike a naive string-prefix check) already compares path
+   * components correctly. If either canonicalization fails (e.g. the target doesn't exist yet),
+   * skip the containment check and let the later read fail with {@code include_io} instead.
+   */
+  private static String checkIncludePath(String pathStr, EvalContext ctx) {
+    if (!ctx.includePolicy.enabled()) {
+      throw new EvalException(
+          "scorium::eval::includes_disabled", "`include` is disabled by the host application");
+    }
+    if (!ctx.includePolicy.allowParentTraversal()
+        && (Path.of(pathStr).isAbsolute() || hasParentTraversalComponent(pathStr))) {
+      throw new EvalException(
+          "scorium::eval::include_path_denied",
+          "include path `" + pathStr + "` is not allowed by the host's path policy");
+    }
+    String resolved = resolvePath(ctx.baseDir, pathStr);
+    if (!ctx.includePolicy.allowParentTraversal()) {
+      try {
+        Path canonicalBase = Path.of(ctx.baseDir).toRealPath();
+        Path canonicalTarget = Path.of(resolved).toRealPath();
+        if (!canonicalTarget.startsWith(canonicalBase)) {
+          throw new EvalException(
+              "scorium::eval::include_path_denied",
+              "include path `" + pathStr + "` escapes the include root");
+        }
+      } catch (IOException e) {
+        // realpath failed (target doesn't exist yet, dangling symlink, ...) -- fall through to the
+        // read, which will raise include_io.
+      }
+    }
+    return resolved;
+  }
+
+  private static String resolvePath(String baseDir, String p) {
+    Path path = Path.of(p);
+    Path resolved = path.isAbsolute() ? path : Path.of(baseDir).resolve(path);
+    return resolved.normalize().toString();
+  }
+
+  private static boolean hasParentTraversalComponent(String p) {
+    for (String part : p.split("[/\\\\]+")) {
+      if (part.equals("..")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static Flow execInclude(String pathStr, EvalContext ctx, SourceSpan span) {
+    String resolved = checkIncludePath(pathStr, ctx);
+    String canonical;
+    try {
+      canonical = Path.of(resolved).toRealPath().toString();
+    } catch (IOException e) {
+      canonical = resolved;
+    }
+    if (ctx.includeStack.contains(canonical)) {
+      List<String> chain = new ArrayList<>(ctx.includeStack);
+      chain.add(canonical);
+      throw new EvalException(
+          "scorium::eval::include_cycle", "include cycle detected: " + String.join(" -> ", chain));
+    }
+    String content;
+    try {
+      content = Files.readString(Path.of(resolved));
+    } catch (IOException e) {
+      throw new EvalException(
+          "scorium::eval::include_io",
+          "failed to read include `" + pathStr + "`: " + e.getMessage());
+    }
+    Document includedDoc;
+    try {
+      includedDoc = Parser.parse(content, new ParseOptions(resolved));
+    } catch (ScoriumException e) {
+      throw new EvalException(
+          "scorium::eval::include_parse",
+          "include `" + pathStr + "` failed to parse: " + e.getMessage());
+    }
+    ctx.sink.add(new Entry.IncludeEntry(pathStr, span));
+    SourceFile includedSource =
+        includedDoc.source() != null ? includedDoc.source() : new SourceFile(resolved, content);
+
+    EvalContext childCtx = new EvalContext(ctx);
+    childCtx.source = includedSource;
+    Path parent = Path.of(resolved).getParent();
+    childCtx.baseDir = parent != null ? parent.toString() : ctx.baseDir;
+    List<String> newStack = new ArrayList<>(ctx.includeStack);
+    newStack.add(canonical);
+    childCtx.includeStack = newStack;
+    // Shares sink/variables/functions by reference and propagates
+    // `return` through an include reached from a Scorium function.
+    return evalItems(includedDoc.items(), childCtx);
+  }
+
+  /**
+   * Enforces the total for/while iterations allowed across one whole evaluation (scorium-spec §3),
+   * not per-loop.
+   */
+  private static void checkLoopBudget(EvalContext ctx) {
+    ctx.budget.loopIterationsUsed++;
+    if (ctx.budget.loopIterationsUsed > ctx.maxLoopIterations) {
+      throw new EvalException(
+          "scorium::eval::loop_budget_exceeded",
+          "loop budget exceeded ("
+              + ctx.maxLoopIterations
+              + " iterations); this program may not terminate");
+    }
+  }
+
+  private static Value evalExpr(Expr expr, EvalContext ctx) {
+    return switch (expr) {
+      case Expr.IntLit(long v) -> new Value.IntValue(v);
+      case Expr.FloatLit(double v) -> new Value.FloatValue(v);
+      case Expr.BoolLit(boolean v) -> new Value.BoolValue(v);
+      case Expr.NilLit ignored -> new Value.NilValue();
+      case Expr.StrLitExpr(StrLit lit) ->
+          switch (lit) {
+            case StrLit.Quoted(String text) -> new Value.StringValue(text);
+            case StrLit.Bare(List<BarePart> parts) ->
+                new Value.StringValue(evalBareParts(parts, ctx));
+          };
+      case Expr.ColorLit(String hex) -> Values.parseColor(hex);
+      case Expr.DurationLit(double amount, String unitText) -> {
+        DurationUnit unit = DurationUnit.fromText(unitText);
+        if (unit == null) {
+          throw new EvalException("scorium::eval::type_error", "unknown duration unit " + unitText);
+        }
+        yield new Value.DurationValue(amount, unit);
+      }
+      case Expr.ListLit(List<Expr> items) -> new Value.ListValue(evalExprs(items, ctx));
+      case Expr.Ident(String name) -> {
+        // §1 resolution, all five steps: local/param/loop-var,
+        // @-variable, sibling leaf, host value, fallback to a literal
+        // string.
+        Value v = resolveLocal(ctx, name);
+        if (v != null) {
+          yield v;
+        }
+        v = ctx.atVars.get(name);
+        if (v != null) {
+          yield v;
+        }
+        v = resolveSiblingLeaf(ctx, name);
+        if (v != null) {
+          yield v;
+        }
+        v = ctx.hostValues.get(name);
+        yield v != null ? v : new Value.StringValue(name);
+      }
+      case Expr.Unary(UnOp op, Expr operand) -> evalUnary(op, evalExpr(operand, ctx));
+      case Expr.Binary(BinOp op, Expr left, Expr right) -> evalBinary(op, left, right, ctx);
+      case Expr.Member(Expr base, String field) -> evalMember(base, field, ctx);
+      case Expr.Call(Expr callee, List<Expr> args) -> evalCall(callee, args, ctx);
+    };
+  }
+
+  /**
+   * Handles {@code base.field}, uncalled. §1: if {@code base} isn't a real binding, the whole
+   * {@code base.field} was always just a literal string (this is how dotted bare strings like
+   * {@code cert.pem} work). If {@code base} *is* a real binding, bare field access still isn't
+   * supported -- only a call ({@code .field(...)}) is; see {@link #evalCall}'s member-callee
+   * branch.
+   */
+  private static Value evalMember(Expr base, String field, EvalContext ctx) {
+    if (base instanceof Expr.Ident(String name) && !isBound(ctx, name)) {
+      return new Value.StringValue(name + "." + field);
+    }
+    Value baseVal = evalExpr(base, ctx);
+    throw new EvalException(
+        "scorium::eval::type_error",
+        Values.typeName(baseVal)
+            + " has no field `"
+            + field
+            + "` (only method calls like `."
+            + field
+            + "(...)` are supported)");
+  }
+
+  private static Value evalCall(Expr callee, List<Expr> argExprs, EvalContext ctx) {
+    if (callee instanceof Expr.Member(Expr base, String field)) {
+      Value baseVal = evalExpr(base, ctx);
+      List<Value> argValues = evalExprs(argExprs, ctx);
+      return callMethod(baseVal, field, argValues);
+    }
+    if (!(callee instanceof Expr.Ident(String name))) {
+      throw new EvalException("scorium::eval::type_error", "this expression is not callable");
+    }
+    ItemKind.FnDef fn = ctx.functions.get(name);
+    if (fn == null) {
+      // A Scorium fn of the same name takes priority over a host
+      // function -- matches every other port checking its own functions
+      // map first, falling back to the host registry.
+      HostFunction hostFn = ctx.hostFunctions.get(name);
+      if (hostFn != null) {
+        List<Value> argValues = evalExprs(argExprs, ctx);
+        try {
+          return hostFn.call(argValues);
+        } catch (RuntimeException e) {
+          throw new EvalException("scorium::eval::type_error", e.getMessage());
+        }
+      }
+      throw new EvalException("scorium::eval::unknown_function", "unknown function `" + name + "`");
+    }
+    List<Value> argValues = evalExprs(argExprs, ctx);
+    Map<String, Binding> newFrame = new LinkedHashMap<>();
+    List<String> params = fn.params();
+    for (int i = 0; i < params.size(); i++) {
+      Value v = i < argValues.size() ? argValues.get(i) : new Value.NilValue();
+      newFrame.put(params.get(i), new Binding(v, false));
+    }
+
+    ctx.budget.callDepth++;
+    if (ctx.budget.callDepth > ctx.maxFunctionCallDepth) {
+      ctx.budget.callDepth--;
+      throw new EvalException(
+          "scorium::eval::call_depth_exceeded",
+          "function call depth exceeded ("
+              + ctx.maxFunctionCallDepth
+              + "); this function may recurse forever");
+    }
+    ctx.locals.add(newFrame);
+    Flow f;
+    try {
+      // entries the body produces land in the caller's current ctx.sink, same as a for/while body
+      // would
+      f = evalItems(fn.body(), ctx);
+    } finally {
+      ctx.locals.remove(ctx.locals.size() - 1);
+      ctx.budget.callDepth--;
+    }
+    return f instanceof Flow.Return(Value value, SourceSpan ignored) ? value : new Value.NilValue();
+  }
+
+  private static List<Value> evalExprs(List<Expr> exprs, EvalContext ctx) {
+    List<Value> values = new ArrayList<>(exprs.size());
+    for (Expr e : exprs) {
+      values.add(evalExpr(e, ctx));
+    }
+    return values;
+  }
+
+  /** Implements color's three methods (scorium-spec §2) -- the only value type with methods. */
+  private static Value callMethod(Value base, String field, List<Value> args) {
+    if (!(base instanceof Value.ColorValue(int r, int g, int b, int a))) {
+      throw new EvalException(
+          "scorium::eval::type_error", Values.typeName(base) + " has no method `" + field + "`");
+    }
+    if (!(field.equals("darken") || field.equals("lighten") || field.equals("alpha"))) {
+      throw new EvalException("scorium::eval::type_error", "color has no method `" + field + "`");
+    }
+    if (args.size() != 1) {
+      throw new EvalException(
+          "scorium::eval::type_error",
+          "color." + field + "() expects exactly one numeric argument");
+    }
+    Double amount = Values.numberOf(args.get(0));
+    if (amount == null) {
+      throw new EvalException(
+          "scorium::eval::type_error",
+          "color." + field + "() expects a number, found " + Values.typeName(args.get(0)));
+    }
+    double clamped = Math.min(1, Math.max(0, amount));
+    return switch (field) {
+      case "darken" -> {
+        double scale = 1 - clamped;
+        yield new Value.ColorValue(round(r * scale), round(g * scale), round(b * scale), a);
+      }
+      case "lighten" -> new Value.ColorValue(mix(r, clamped), mix(g, clamped), mix(b, clamped), a);
+      default -> new Value.ColorValue(r, g, b, round(clamped * 255)); // alpha
+    };
+  }
+
+  private static int round(double n) {
+    return (int) Math.round(n);
+  }
+
+  private static int mix(int channel, double clamped) {
+    return round(channel + (255 - (double) channel) * clamped);
+  }
+
+  private static String evalBareParts(List<BarePart> parts, EvalContext ctx) {
+    StringBuilder out = new StringBuilder();
+    for (BarePart part : parts) {
+      if (part instanceof BarePart.Literal(String text)) {
+        out.append(text);
+        continue;
+      }
+      String name = ((BarePart.Interp) part).name();
+      Value bound = resolveLocal(ctx, name);
+      if (bound == null) {
+        bound = ctx.atVars.get(name);
+      }
+      if (bound == null) {
+        throw new EvalException(
+            "scorium::eval::undefined_interpolation",
+            "`$" + name + "` is not defined; define it first with `@" + name + " = value`");
+      }
+      out.append(Values.displayValue(bound));
+    }
+    return out.toString();
+  }
+
+  private static Value evalUnary(UnOp op, Value v) {
+    if (op == UnOp.NOT) {
+      return new Value.BoolValue(!Values.isTruthy(v));
+    }
+    if (v instanceof Value.IntValue(long n)) {
+      try {
+        return new Value.IntValue(Math.negateExact(n));
+      } catch (ArithmeticException e) {
+        throw new EvalException(
+            "scorium::eval::arithmetic_overflow",
+            "integer arithmetic overflowed the 64-bit signed range");
+      }
+    }
+    if (v instanceof Value.FloatValue(double f)) {
+      return new Value.FloatValue(-f);
+    }
+    throw new EvalException("scorium::eval::type_error", "cannot negate a " + Values.typeName(v));
+  }
+
+  private static Value evalBinary(BinOp op, Expr leftExpr, Expr rightExpr, EvalContext ctx) {
+    if (op == BinOp.AND) {
+      Value l = evalExpr(leftExpr, ctx);
+      return Values.isTruthy(l) ? evalExpr(rightExpr, ctx) : l;
+    }
+    if (op == BinOp.OR) {
+      Value l = evalExpr(leftExpr, ctx);
+      return Values.isTruthy(l) ? l : evalExpr(rightExpr, ctx);
+    }
+    Value l = evalExpr(leftExpr, ctx);
+    Value r = evalExpr(rightExpr, ctx);
+    if (op == BinOp.EQ || op == BinOp.NOT_EQ) {
+      boolean eq = Values.runtimeEquals(l, r);
+      return new Value.BoolValue(op == BinOp.NOT_EQ ? !eq : eq);
+    }
+    if (op == BinOp.LT || op == BinOp.GT || op == BinOp.LTE || op == BinOp.GTE) {
+      return new Value.BoolValue(Values.compare(op, l, r));
+    }
+    return Values.arith(op, l, r);
+  }
+}
