@@ -9,6 +9,8 @@ versions.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-09-01
+
 ### Added
 
 - Initial `scorium-jvm` scaffold: a Gradle multi-module layout (`core`,
@@ -53,3 +55,12 @@ versions.
   and a release job in `.github/workflows/ci.yml` that tags and creates a
   GitHub Release on a `PACKAGE_VERSION` bump, matching `scorium-go`'s
   process.
+
+### Fixed
+
+- CLI output (`println`/`printf("...%n")`) used the platform line
+  separator, which is `\r\n` on Windows -- breaking the tooling
+  contract's requirement for deterministic, platform-independent output.
+  Caught by CI on the very first push (`windows-latest` failed,
+  `ubuntu-latest`/`macos-latest` passed). All CLI output now emits a
+  literal `\n` unconditionally.
