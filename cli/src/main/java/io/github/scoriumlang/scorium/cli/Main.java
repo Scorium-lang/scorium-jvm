@@ -50,18 +50,18 @@ public final class Main {
 
   static int run(String[] argv) {
     if (argv.length == 0) {
-      System.out.println(usage());
+      System.out.print(usage() + "\n");
       return 2;
     }
     String command = argv[0];
     String[] rest = java.util.Arrays.copyOfRange(argv, 1, argv.length);
 
     if (command.equals("--help") || command.equals("-h")) {
-      System.out.println(usage());
+      System.out.print(usage() + "\n");
       return 0;
     }
     if (command.equals("--version")) {
-      System.out.println(Version.PACKAGE_VERSION);
+      System.out.print(Version.PACKAGE_VERSION + "\n");
       return 0;
     }
 
@@ -80,7 +80,7 @@ public final class Main {
         !jsonOut || command.equals("check") || command.equals("parse") || command.equals("eval");
     if (positionals.size() != 1 || !checkFlagValid || !jsonFlagValid) {
       System.err.printf(
-          "error: invalid usage for %s; expected exactly one <file> and only supported options%n",
+          "error: invalid usage for %s; expected exactly one <file> and only supported options\n",
           command);
       return 2;
     }
@@ -92,8 +92,8 @@ public final class Main {
       case "fmt" -> runFmt(path, check);
       case "eval" -> runEval(path, jsonOut);
       default -> {
-        System.err.printf("error: unknown command `%s`%n%n", command);
-        System.err.println(usage());
+        System.err.printf("error: unknown command `%s`\n\n", command);
+        System.err.print(usage() + "\n");
         yield 2;
       }
     };
@@ -119,17 +119,17 @@ public final class Main {
     try {
       return Files.readString(Path.of(path));
     } catch (IOException e) {
-      System.err.printf("error: cannot read %s: %s%n", path, e.getMessage());
+      System.err.printf("error: cannot read %s: %s\n", path, e.getMessage());
       return null;
     }
   }
 
   private static void reportError(RuntimeException err, String path) {
     if (err instanceof ScoriumException se) {
-      System.err.println(se.format());
+      System.err.print(se.format() + "\n");
       return;
     }
-    System.err.printf("error: %s: %s%n", path, err.getMessage());
+    System.err.printf("error: %s: %s\n", path, err.getMessage());
   }
 
   // --- check ---------------------------------------------------------------------------------
@@ -150,7 +150,7 @@ public final class Main {
         diagnostic.put("related", List.of());
         printCheckJson(path, false, null, List.of(diagnostic));
       } else {
-        System.err.printf("error: cannot read %s: %s%n", path, readErr.getMessage());
+        System.err.printf("error: cannot read %s: %s\n", path, readErr.getMessage());
       }
       return 1;
     }
@@ -184,7 +184,7 @@ public final class Main {
       return 0;
     }
     System.out.printf(
-        "%s: ok (%d entries, generic runtime -- no schema or host functions attached)%n",
+        "%s: ok (%d entries, generic runtime -- no schema or host functions attached)\n",
         path, entries.size());
     return 0;
   }
@@ -199,7 +199,7 @@ public final class Main {
       result.put("entries", entries);
     }
     result.put("diagnostics", diagnostics);
-    System.out.println(JsonWriter.write(result));
+    System.out.print(JsonWriter.write(result) + "\n");
   }
 
   private static String diagnosticStage(String code) {
@@ -291,9 +291,9 @@ public final class Main {
       return 1;
     }
     if (jsonOut) {
-      System.out.println(JsonWriter.write(Portable.toPortable(doc)));
+      System.out.print(JsonWriter.write(Portable.toPortable(doc)) + "\n");
     } else {
-      System.out.println(doc);
+      System.out.print(doc + "\n");
     }
     return 0;
   }
@@ -317,17 +317,17 @@ public final class Main {
       if (formatted.equals(text)) {
         return 0;
       }
-      System.err.printf("%s: not formatted (run `scorium fmt %s` to fix)%n", path, path);
+      System.err.printf("%s: not formatted (run `scorium fmt %s` to fix)\n", path, path);
       FormatDiff.print(System.out, System.err, text, formatted);
       return 1;
     }
     try {
       Files.writeString(Path.of(path), formatted);
     } catch (IOException e) {
-      System.err.printf("error: cannot write %s: %s%n", path, e.getMessage());
+      System.err.printf("error: cannot write %s: %s\n", path, e.getMessage());
       return 1;
     }
-    System.out.printf("%s: formatted%n", path);
+    System.out.printf("%s: formatted\n", path);
     return 0;
   }
 
@@ -356,12 +356,12 @@ public final class Main {
       Map<String, Object> encoded = new LinkedHashMap<>();
       encoded.put("type", "entries");
       encoded.put("value", entriesToJson(entries));
-      System.out.println(JsonWriter.write(encoded));
+      System.out.print(JsonWriter.write(encoded) + "\n");
       return 0;
     }
     printEntries(entries, 0);
     System.err.printf(
-        "(evaluated against the generic runtime: %d entries; host functions and schema validation require an embedding application)%n",
+        "(evaluated against the generic runtime: %d entries; host functions and schema validation require an embedding application)\n",
         entries.size());
     return 0;
   }
@@ -372,15 +372,15 @@ public final class Main {
     for (Entry e : entries) {
       switch (e) {
         case Entry.LeafEntry(String key, Value value, var ignoredSpan) ->
-            System.out.printf("%s%s = %s%n", indent, key, Values.toDisplayForm(value));
+            System.out.printf("%s%s = %s\n", indent, key, Values.toDisplayForm(value));
         case Entry.NodeEntry(String name, String header, List<Entry> children, var ignoredSpan) -> {
           if (header != null) {
-            System.out.printf("%s%s %s {%n", indent, name, header);
+            System.out.printf("%s%s %s {\n", indent, name, header);
           } else {
-            System.out.printf("%s%s {%n", indent, name);
+            System.out.printf("%s%s {\n", indent, name);
           }
           printEntries(children, depth + 1);
-          System.out.printf("%s}%n", indent);
+          System.out.printf("%s}\n", indent);
         }
         case Entry.HostCallEntry(
                 String name,
@@ -389,10 +389,10 @@ public final class Main {
                 var ignoredSpan) -> {
           String joined =
               args.stream().map(Values::toDisplayForm).reduce((a, b) -> a + ", " + b).orElse("");
-          System.out.printf("%s%s(%s)%n", indent, name, joined);
+          System.out.printf("%s%s(%s)\n", indent, name, joined);
         }
         case Entry.IncludeEntry(String path, var ignoredSpan) ->
-            System.out.printf("%sinclude \"%s\"%n", indent, path);
+            System.out.printf("%sinclude \"%s\"\n", indent, path);
       }
     }
   }

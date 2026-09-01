@@ -17,7 +17,7 @@ final class FormatDiff {
     int n = a.length;
     int m = b.length;
     if ((long) n * m > 4_000_000L) {
-      err.println("(diff omitted: file too large)");
+      err.print("(diff omitted: file too large)" + "\n");
       return;
     }
     int[][] lcs = new int[n + 1][m + 1];
@@ -37,18 +37,18 @@ final class FormatDiff {
         i++;
         j++;
       } else if (lcs[i + 1][j] >= lcs[i][j + 1]) {
-        out.println("- " + a[i]);
+        out.print("- " + a[i] + "\n");
         i++;
       } else {
-        out.println("+ " + b[j]);
+        out.print("+ " + b[j] + "\n");
         j++;
       }
     }
     for (; i < n; i++) {
-      out.println("- " + a[i]);
+      out.print("- " + a[i] + "\n");
     }
     for (; j < m; j++) {
-      out.println("+ " + b[j]);
+      out.print("+ " + b[j] + "\n");
     }
   }
 }
