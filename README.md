@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/lockup-light.svg">
+    <img src="assets/brand/lockup.svg" alt="Scorium - JVM implementation (JDK)" width="480">
+  </picture>
+</p>
+
 # Scorium
 
 [![Status](https://img.shields.io/badge/status-pre--1.0-8EDDFF?style=flat-square)](./CHANGELOG.md)
@@ -135,6 +142,12 @@ See [SECURITY.md](./SECURITY.md) and report vulnerabilities privately as
 described there.
 
 ## Licensing
+
+Logos and hero artwork by [Fi3w0](https://github.com/Fi3w0) are licensed
+separately under [Creative Commons Attribution-NonCommercial-ShareAlike
+4.0 International](./assets/brand/LICENSE) (CC BY-NC-SA 4.0). See the
+[brand assets](./assets/brand/README.md) for variants and attribution.
+This artwork license does not apply to implementation code or specification text.
 
 Scorium is source-available, **not OSI-approved open source**. See
 [LICENSE](./LICENSE), [COMMERCIAL.md](./COMMERCIAL.md),
