@@ -26,6 +26,9 @@ versions.
   defaults; `hostFunction`/`hostValue` with a `null` name, function or value,
   and `Parser.parse(null, ...)`, fail at once with a descriptive
   `NullPointerException` instead of a raw one deep inside evaluation.
+- `parse --json` spells floats as the shortest plain decimal (`1`,
+  `0.0000001`, `100000000000000000000`) like the other ports, not Java's
+  `1.0` or `1.0E20`.
 
 ## [0.1.0] - 2026-09-01
 

@@ -155,14 +155,13 @@ public final class Portable {
     };
   }
 
+  /**
+   * Shortest round-trip plain decimal, the same spelling scorium-rs's {@code f64} display uses
+   * ({@code 1}, {@code 0.0000001}, {@code 100000000000000000000}), never Java's {@code 1.0} or
+   * {@code 1.0E20}.
+   */
   private static String portableFloat(double value) {
-    if (Double.isNaN(value)) {
-      return "nan";
-    }
-    if (Double.isInfinite(value)) {
-      return value > 0 ? "inf" : "-inf";
-    }
-    return Double.toString(value);
+    return Values.formatFloatTagged(value);
   }
 
   private static String opText(UnOp op) {
