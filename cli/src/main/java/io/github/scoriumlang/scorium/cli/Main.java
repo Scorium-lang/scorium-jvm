@@ -126,15 +126,6 @@ public final class Main {
         "  scorium eval <file> --json    print it as tagged-value JSON instead");
   }
 
-  private static String readSource(String path) {
-    try {
-      return Files.readString(Path.of(path));
-    } catch (IOException e) {
-      System.err.printf("error: cannot read %s: %s\n", path, e.getMessage());
-      return null;
-    }
-  }
-
   private static void reportError(RuntimeException err, String path) {
     if (err instanceof ScoriumException se) {
       System.err.print(se.format() + "\n");
@@ -151,15 +142,7 @@ public final class Main {
       text = Files.readString(Path.of(path));
     } catch (IOException readErr) {
       if (jsonOut) {
-        Map<String, Object> diagnostic = new LinkedHashMap<>();
-        diagnostic.put("code", "scorium::cli::io");
-        diagnostic.put("stage", "cli");
-        diagnostic.put("severity", "error");
-        diagnostic.put("message", readErr.getMessage());
-        diagnostic.put("source", path);
-        diagnostic.put("range", zeroRange());
-        diagnostic.put("related", List.of());
-        printCheckJson(path, false, null, List.of(diagnostic));
+        printCheckJson(path, false, null, List.of(ioDiagnostic(readErr, path)));
       } else {
         System.err.printf("error: cannot read %s: %s\n", path, readErr.getMessage());
       }
@@ -211,6 +194,44 @@ public final class Main {
     }
     result.put("diagnostics", diagnostics);
     System.out.print(JsonWriter.write(result) + "\n");
+  }
+
+  private static Map<String, Object> ioDiagnostic(IOException err, String path) {
+    Map<String, Object> diagnostic = new LinkedHashMap<>();
+    diagnostic.put("code", "scorium::cli::io");
+    diagnostic.put("stage", "cli");
+    diagnostic.put("severity", "error");
+    diagnostic.put("message", "cannot read " + path + ": " + err.getMessage());
+    diagnostic.put("source", path);
+    diagnostic.put("range", zeroRange());
+    diagnostic.put("related", List.of());
+    return diagnostic;
+  }
+
+  /**
+   * Reads {@code path} for {@code parse}/{@code eval}. On failure reports it -- as the JSON failure
+   * envelope in JSON mode, so stdout still holds exactly one JSON value -- and returns {@code
+   * null}.
+   */
+  private static String readSource(String path, boolean jsonOut) {
+    try {
+      return Files.readString(Path.of(path));
+    } catch (IOException e) {
+      if (jsonOut) {
+        printCheckJson(path, false, null, List.of(ioDiagnostic(e, path)));
+      } else {
+        System.err.printf("error: cannot read %s: %s\n", path, e.getMessage());
+      }
+      return null;
+    }
+  }
+
+  /**
+   * Reports a lex/parse/eval failure of {@code parse --json}/{@code eval --json}: the same envelope
+   * {@code check --json} prints, so JSON mode always writes exactly one JSON value to stdout.
+   */
+  private static void reportJsonFailure(ScoriumException e, String text, String path) {
+    printCheckJson(path, false, null, List.of(errorDiagnostic(e, text, path)));
   }
 
   private static String diagnosticStage(String code) {
@@ -293,7 +314,7 @@ public final class Main {
   // --- parse -----------------------------------------------------------------------------
 
   private static int runParse(String path, boolean jsonOut) {
-    String text = readSource(path);
+    String text = readSource(path, jsonOut);
     if (text == null) {
       return 1;
     }
@@ -301,7 +322,11 @@ public final class Main {
     try {
       doc = Parser.parse(text, new ParseOptions(path));
     } catch (ScoriumException e) {
-      reportError(e, path);
+      if (jsonOut) {
+        reportJsonFailure(e, text, path);
+      } else {
+        reportError(e, path);
+      }
       return 1;
     }
     if (jsonOut) {
@@ -315,7 +340,7 @@ public final class Main {
   // --- fmt -------------------------------------------------------------------------------
 
   private static int runFmt(String path, boolean check) {
-    String text = readSource(path);
+    String text = readSource(path, false);
     if (text == null) {
       return 1;
     }
@@ -348,22 +373,20 @@ public final class Main {
   // --- eval ------------------------------------------------------------------------------
 
   private static int runEval(String path, boolean jsonOut) {
-    String text = readSource(path);
+    String text = readSource(path, jsonOut);
     if (text == null) {
-      return 1;
-    }
-    Document doc;
-    try {
-      doc = Parser.parse(text, new ParseOptions(path));
-    } catch (ScoriumException e) {
-      reportError(e, path);
       return 1;
     }
     List<Entry> entries;
     try {
+      Document doc = Parser.parse(text, new ParseOptions(path));
       entries = Eval.evaluate(doc, EvalOptions.builder().baseDir(parentOr(path, ".")).build());
     } catch (ScoriumException e) {
-      reportError(e, path);
+      if (jsonOut) {
+        reportJsonFailure(e, text, path);
+      } else {
+        reportError(e, path);
+      }
       return 1;
     }
     if (jsonOut) {

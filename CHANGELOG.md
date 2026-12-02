@@ -64,6 +64,10 @@ versions.
 - `--json` output has a fixed key order (`type` before `value`, `line`
   before `character`); some objects were built with `Map.of`, whose
   iteration order can change between runs.
+- `parse --json` and `eval --json` print exactly one JSON value even on
+  failure: a lex, parse, evaluation or read error is reported as the `check
+  --json` envelope (`ok: false` plus `diagnostics`) on stdout instead of
+  human text on stderr.
 
 ### Changed
 

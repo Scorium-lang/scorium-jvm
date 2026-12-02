@@ -171,6 +171,33 @@ class MainTest {
   }
 
   @Test
+  void parseAndEvalJsonFailuresPrintExactlyOneJsonEnvelope(@TempDir Path dir) throws IOException {
+    Path lexBad = dir.resolve("lex.scor");
+    Files.writeString(lexBad, "x = ?\n");
+    Path evalBad = dir.resolve("eval.scor");
+    Files.writeString(evalBad, "x = 1 / 0\n");
+    Path missing = dir.resolve("missing.scor");
+    String[][] cases = {
+      {"parse", lexBad.toString(), "scorium::lex::unexpected_char"},
+      {"eval", lexBad.toString(), "scorium::lex::unexpected_char"},
+      {"eval", evalBad.toString(), "scorium::eval::division_by_zero"},
+      {"parse", missing.toString(), "scorium::cli::io"},
+      {"eval", missing.toString(), "scorium::cli::io"},
+    };
+    for (String[] c : cases) {
+      Result r = run(c[0], c[1], "--json");
+      String label = String.join(" ", c);
+      assertEquals(1, r.exit(), label);
+      assertEquals("", r.err(), label);
+      String out = r.out();
+      assertTrue(out.startsWith("{\n") && out.endsWith("}\n"), label + ": " + out);
+      assertEquals(1, out.split("\n\\}\n", -1).length - 1, label + ": " + out);
+      assertTrue(out.contains("\"ok\": false"), label);
+      assertTrue(out.contains("\"code\": \"" + c[2] + "\""), label);
+    }
+  }
+
+  @Test
   void jsonKeyOrderIsDeterministic(@TempDir Path dir) throws IOException {
     Path file = dir.resolve("config.scor");
     Files.writeString(file, "a = 1\nb = nil\nc = [true, 1.5]\n");
