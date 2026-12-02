@@ -29,6 +29,9 @@ versions.
 - `parse --json` spells floats as the shortest plain decimal (`1`,
   `0.0000001`, `100000000000000000000`) like the other ports, not Java's
   `1.0` or `1.0E20`.
+- Comments inside an expression or a list (`x = 1 + --[[ c ]] 2`, `[1, -- c`
+  then a newline) are accepted and dropped by `fmt` instead of failing to
+  parse.
 
 ## [0.1.0] - 2026-09-01
 

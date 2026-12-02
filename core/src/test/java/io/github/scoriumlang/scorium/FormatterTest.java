@@ -108,4 +108,11 @@ class FormatterTest {
   void memberCallChainFormatsWithDots() {
     assertEquals("c = accent.darken(0.2)\n", format("c=accent.darken(0.2)"));
   }
+
+  @Test
+  void commentsInsideExpressionsAreDropped() {
+    assertEquals("x = 1 + 2\ny = [1, 2]\n", format("x = 1 + --[[ c ]] 2\ny = [1, -- c\n2]\n"));
+    assertEquals("x = 1 # ffffff\n", format("x = 1 #ffffff\n"));
+    assertEquals("f(1, 2)\n", format("f(--[[ a ]] 1, 2 --[[ b ]])\n"));
+  }
 }

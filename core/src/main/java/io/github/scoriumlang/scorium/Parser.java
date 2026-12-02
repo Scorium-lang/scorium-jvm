@@ -44,6 +44,16 @@ public final class Parser {
           TokenKind.INCLUDE,
           TokenKind.SCRIPT);
 
+  /** Tokens that can directly follow a complete item on its line. */
+  private static final Set<TokenKind> ITEM_ENDS =
+      EnumSet.of(
+          TokenKind.NEWLINE,
+          TokenKind.EOF,
+          TokenKind.RBRACE,
+          TokenKind.END,
+          TokenKind.ELSE,
+          TokenKind.ELSEIF);
+
   static {
     CMP_OPS.put(TokenKind.EQEQ, BinOp.EQ);
     CMP_OPS.put(TokenKind.NOTEQ, BinOp.NOT_EQ);
@@ -82,6 +92,9 @@ public final class Parser {
   private final int maxDepth;
   private int i;
   private int depth;
+  // > 0 while inside an expression / inside `(...)`, `[...]` or call arguments; see peek().
+  private int exprDepth;
+  private int groupDepth;
 
   private Parser(List<Token> tokens, SourceFile source, int maxDepth) {
     this.tokens = tokens;
@@ -130,7 +143,22 @@ public final class Parser {
     }
   }
 
+  /**
+   * The next token. Inside an expression, comments are skipped (scorium-spec §4: a comment inside
+   * an expression or list is accepted and dropped by the formatter), except a comment that ends the
+   * item's line: that one is the item's trailing comment and must stay visible to {@link
+   * #parseItemsAndTrailing}.
+   */
   private Token peek() {
+    if ((exprDepth > 0 || groupDepth > 0) && tokens.get(i).kind() == TokenKind.COMMENT) {
+      int j = i;
+      while (tokens.get(j).kind() == TokenKind.COMMENT) {
+        j++;
+      }
+      if (groupDepth > 0 || !ITEM_ENDS.contains(tokens.get(j).kind())) {
+        i = j;
+      }
+    }
     return tokens.get(i);
   }
 
@@ -441,6 +469,7 @@ public final class Parser {
   /** Assumes {@code (} is the next token (the callee has already been parsed). */
   private Expr parseCallArgs(Expr callee) {
     enter(expect(TokenKind.LPAREN));
+    groupDepth++;
     List<Expr> args = new ArrayList<>();
     if (peek().kind() != TokenKind.RPAREN) {
       args.add(parseExpr());
@@ -449,6 +478,7 @@ public final class Parser {
         args.add(parseExpr());
       }
     }
+    groupDepth--;
     expect(TokenKind.RPAREN);
     leave();
     return new Expr.Call(callee, args);
@@ -465,7 +495,12 @@ public final class Parser {
   }
 
   private Expr parseExpr() {
-    return parseOr();
+    exprDepth++;
+    try {
+      return parseOr();
+    } finally {
+      exprDepth--;
+    }
   }
 
   private Expr parseOr() {
@@ -610,7 +645,9 @@ public final class Parser {
       case LBRACKET -> parseList();
       case LPAREN -> {
         enter(advance());
+        groupDepth++;
         Expr inner = parseExpr();
+        groupDepth--;
         expect(TokenKind.RPAREN);
         leave();
         yield inner;
@@ -634,6 +671,7 @@ public final class Parser {
 
   private Expr parseList() {
     enter(expect(TokenKind.LBRACKET));
+    groupDepth++;
     List<Expr> items = new ArrayList<>();
     if (peek().kind() != TokenKind.RBRACKET) {
       items.add(parseExpr());
@@ -642,6 +680,7 @@ public final class Parser {
         items.add(parseExpr());
       }
     }
+    groupDepth--;
     expect(TokenKind.RBRACKET);
     leave();
     return new Expr.ListLit(items);
