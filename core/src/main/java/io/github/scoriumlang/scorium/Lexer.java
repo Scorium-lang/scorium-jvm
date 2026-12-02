@@ -171,6 +171,12 @@ public final class Lexer {
       return lexScriptBody();
     }
     skipTrivia();
+    // Newlines inside `[...]` are insignificant. Skipped in a loop, not by recursing into next(),
+    // so a long run of them can't exhaust the stack.
+    while (bracketDepth > 0 && pos < src.length() && src.charAt(pos) == '\n') {
+      pos++;
+      skipTrivia();
+    }
     int start = pos;
     if (pos >= src.length()) {
       return emit(Token.simple(TokenKind.EOF, "", start));
@@ -180,9 +186,6 @@ public final class Lexer {
 
     if (ch == '\n') {
       pos++;
-      if (bracketDepth > 0) {
-        return next();
-      }
       return emit(Token.simple(TokenKind.NEWLINE, "\n", start));
     }
     // Comments must be checked before `#` (color) and `-` (minus) so a

@@ -44,7 +44,20 @@ public final class Eval {
             sandbox.maxLoopIterations(),
             sandbox.maxFunctionCallDepth(),
             new EvalBudget());
-    Flow f = evalItems(doc.items(), ctx);
+    Flow f;
+    try {
+      f = evalItems(doc.items(), ctx);
+    } catch (StackOverflowError e) {
+      // Only Scorium function recursion can nest evaluation without a parser-enforced bound, so a
+      // host stack too small for the configured max_function_call_depth surfaces as that limit
+      // rather than as a JVM error (scorium-spec §6). The whole evaluation is abandoned, so no
+      // partially-unwound state escapes.
+      throw new EvalException(
+          "scorium::eval::call_depth_exceeded",
+          "function calls nested deeper than the host stack allows, before reaching the configured"
+              + " limit of "
+              + ctx.maxFunctionCallDepth);
+    }
     if (f instanceof Flow.Return ret) {
       SourceSpan span = ret.span() != null ? ret.span() : new SourceSpan(0, 1);
       throw new EvalException(

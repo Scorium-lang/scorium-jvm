@@ -13,6 +13,12 @@ versions.
 
 - Non-finite floats (`inf`, `-inf`, `NaN`) no longer crash `eval`, `check`,
   or `$`-interpolation; they display as `inf`, `-inf` and `NaN`.
+- Deeply nested input no longer throws `StackOverflowError`. Parentheses,
+  lists, call arguments, blocks and unary chains nest at most
+  `ParseOptions.maxNestingDepth` levels combined (default 256) and fail with
+  the new `scorium::parse::nesting_too_deep`; long newline runs inside a list
+  no longer recurse in the lexer; a `max_function_call_depth` too large for
+  the host stack fails with `scorium::eval::call_depth_exceeded`.
 
 ## [0.1.0] - 2026-09-01
 

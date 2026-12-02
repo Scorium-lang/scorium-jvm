@@ -367,4 +367,15 @@ class EvalTest {
     EvalException e = assertThrows(EvalException.class, () -> eval("include \"a\"", options));
     assertEquals("scorium::eval::include_cycle", e.code());
   }
+
+  @Test
+  void hugeCallDepthLimitFailsWithADiagnosticNotAStackOverflow() {
+    EvalOptions options =
+        EvalOptions.builder().sandbox(new SandboxOptions(1_000_000, 50_000_000)).build();
+    EvalException e =
+        assertThrows(
+            EvalException.class,
+            () -> eval("fn f(n) {\n    return f(n + 1)\n}\nx = f(0)\n", options));
+    assertEquals("scorium::eval::call_depth_exceeded", e.code());
+  }
 }

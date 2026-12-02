@@ -69,16 +69,41 @@ public final class Parser {
             : options.sourceName();
     SourceFile source = new SourceFile(name, src);
     List<Token> tokens = new Lexer(src, name).tokenize();
-    return new Parser(tokens, source).parseDocument();
+    int maxDepth =
+        options == null ? ParseOptions.DEFAULT_MAX_NESTING_DEPTH : options.maxNestingDepth();
+    return new Parser(tokens, source, maxDepth).parseDocument();
   }
 
   private final List<Token> tokens;
   private final SourceFile source;
+  private final int maxDepth;
   private int i;
+  private int depth;
 
-  private Parser(List<Token> tokens, SourceFile source) {
+  private Parser(List<Token> tokens, SourceFile source, int maxDepth) {
     this.tokens = tokens;
     this.source = source;
+    this.maxDepth = maxDepth;
+  }
+
+  /**
+   * Enters one level of syntactic nesting (scorium-spec §6): a parenthesized group, list, call
+   * argument list, block body, or unary operator. Recursion depth is bounded by this counter, so
+   * hostile input fails with a diagnostic instead of a {@link StackOverflowError}. Pair with {@link
+   * #leave()}; an error abandons the whole parse, so no unwinding is needed on failure.
+   */
+  private void enter(Token at) {
+    depth++;
+    if (depth > maxDepth) {
+      throw fail(
+          "scorium::parse::nesting_too_deep",
+          "nesting is deeper than the limit of " + maxDepth + " levels",
+          at);
+    }
+  }
+
+  private void leave() {
+    depth--;
   }
 
   private ParseException fail(String code, String message, Token tok) {
@@ -328,14 +353,15 @@ public final class Parser {
         && next.kind() != TokenKind.EOF) {
       header = parseHeader();
     }
-    expect(TokenKind.LBRACE);
+    enter(expect(TokenKind.LBRACE));
     List<Item> body = parseBodyUntil(EnumSet.of(TokenKind.RBRACE));
     expect(TokenKind.RBRACE);
+    leave();
     return new ItemKind.NodeDecl(nameTok.text(), header, body);
   }
 
   private ItemKind parseIf() {
-    expect(TokenKind.IF);
+    enter(expect(TokenKind.IF));
     Expr cond = parseExpr();
     expect(TokenKind.THEN);
     List<Item> thenBody =
@@ -356,11 +382,12 @@ public final class Parser {
       elseBody = parseBodyUntil(EnumSet.of(TokenKind.END));
     }
     expect(TokenKind.END);
+    leave();
     return new ItemKind.IfStmt(cond, thenBody, elifs, elseBody, hasElse);
   }
 
   private ItemKind parseFor() {
-    expect(TokenKind.FOR);
+    enter(expect(TokenKind.FOR));
     Token varTok = expectName("a loop variable");
     expect(TokenKind.EQ);
     Expr start = parseExpr();
@@ -374,15 +401,17 @@ public final class Parser {
     expect(TokenKind.DO);
     List<Item> body = parseBodyUntil(EnumSet.of(TokenKind.END));
     expect(TokenKind.END);
+    leave();
     return new ItemKind.ForStmt(varTok.text(), start, stop, step, body);
   }
 
   private ItemKind parseWhile() {
-    expect(TokenKind.WHILE);
+    enter(expect(TokenKind.WHILE));
     Expr cond = parseExpr();
     expect(TokenKind.DO);
     List<Item> body = parseBodyUntil(EnumSet.of(TokenKind.END));
     expect(TokenKind.END);
+    leave();
     return new ItemKind.WhileStmt(cond, body);
   }
 
@@ -399,15 +428,16 @@ public final class Parser {
       }
     }
     expect(TokenKind.RPAREN);
-    expect(TokenKind.LBRACE);
+    enter(expect(TokenKind.LBRACE));
     List<Item> body = parseBodyUntil(EnumSet.of(TokenKind.RBRACE));
     expect(TokenKind.RBRACE);
+    leave();
     return new ItemKind.FnDef(nameTok.text(), params, body);
   }
 
   /** Assumes {@code (} is the next token (the callee has already been parsed). */
   private Expr parseCallArgs(Expr callee) {
-    expect(TokenKind.LPAREN);
+    enter(expect(TokenKind.LPAREN));
     List<Expr> args = new ArrayList<>();
     if (peek().kind() != TokenKind.RPAREN) {
       args.add(parseExpr());
@@ -417,6 +447,7 @@ public final class Parser {
       }
     }
     expect(TokenKind.RPAREN);
+    leave();
     return new Expr.Call(callee, args);
   }
 
@@ -504,17 +535,13 @@ public final class Parser {
   }
 
   private Expr parseUnary() {
-    if (peek().kind() == TokenKind.MINUS) {
+    if (peek().kind() == TokenKind.MINUS || peek().kind() == TokenKind.NOT) {
       Token opTok = advance();
+      enter(opTok);
       Expr operand = parseUnary();
+      leave();
       rejectDollarBare(operand, opTok);
-      return new Expr.Unary(UnOp.NEG, operand);
-    }
-    if (peek().kind() == TokenKind.NOT) {
-      Token opTok = advance();
-      Expr operand = parseUnary();
-      rejectDollarBare(operand, opTok);
-      return new Expr.Unary(UnOp.NOT, operand);
+      return new Expr.Unary(opTok.kind() == TokenKind.MINUS ? UnOp.NEG : UnOp.NOT, operand);
     }
     return parsePrimary();
   }
@@ -579,9 +606,10 @@ public final class Parser {
       }
       case LBRACKET -> parseList();
       case LPAREN -> {
-        advance();
+        enter(advance());
         Expr inner = parseExpr();
         expect(TokenKind.RPAREN);
+        leave();
         yield inner;
       }
       case AT -> {
@@ -602,7 +630,7 @@ public final class Parser {
   }
 
   private Expr parseList() {
-    expect(TokenKind.LBRACKET);
+    enter(expect(TokenKind.LBRACKET));
     List<Expr> items = new ArrayList<>();
     if (peek().kind() != TokenKind.RBRACKET) {
       items.add(parseExpr());
@@ -612,6 +640,7 @@ public final class Parser {
       }
     }
     expect(TokenKind.RBRACKET);
+    leave();
     return new Expr.ListLit(items);
   }
 

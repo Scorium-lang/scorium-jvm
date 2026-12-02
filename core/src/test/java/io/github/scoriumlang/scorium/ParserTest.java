@@ -153,4 +153,52 @@ class ParserTest {
     ParseException e = assertThrows(ParseException.class, () -> parse("fn if() {\n}\n"));
     assertEquals("scorium::parse::reserved_word", e.code());
   }
+
+  @Test
+  void deeplyNestedParenthesesAreADiagnosticNotAStackOverflow() {
+    String src = "a = " + "(".repeat(5000) + "1" + ")".repeat(5000) + "\n";
+    ParseException e = assertThrows(ParseException.class, () -> parse(src));
+    assertEquals("scorium::parse::nesting_too_deep", e.code());
+  }
+
+  @Test
+  void deeplyNestedNodesAreADiagnosticNotAStackOverflow() {
+    StringBuilder src = new StringBuilder();
+    for (int n = 0; n < 5000; n++) {
+      src.append("n").append(n).append(" {\n");
+    }
+    src.append("}\n".repeat(5000));
+    ParseException e = assertThrows(ParseException.class, () -> parse(src.toString()));
+    assertEquals("scorium::parse::nesting_too_deep", e.code());
+  }
+
+  @Test
+  void nestingLimitCountsListsUnaryChainsAndBlocksTogether() {
+    assertEquals("scorium::parse::nesting_too_deep", parseError("a = " + "[".repeat(300)));
+    assertEquals("scorium::parse::nesting_too_deep", parseError("a = " + "not ".repeat(300) + "x"));
+    assertEquals("scorium::parse::nesting_too_deep", parseError("a = " + "f(".repeat(300)));
+    String mixed = "n {\n".repeat(200) + "a = " + "(".repeat(100) + "1" + ")".repeat(100);
+    assertEquals("scorium::parse::nesting_too_deep", parseError(mixed));
+  }
+
+  @Test
+  void nestingUpToTheLimitStillParses() {
+    String src = "a = " + "(".repeat(255) + "1" + ")".repeat(255) + "\n";
+    assertEquals(1, parse(src).items().size());
+    ParseOptions tight = new ParseOptions("t.scor", 3);
+    assertEquals(
+        "scorium::parse::nesting_too_deep",
+        assertThrows(ParseException.class, () -> Parser.parse("a = ((((1))))\n", tight)).code());
+    assertEquals(1, Parser.parse("a = ((1))\n", tight).items().size());
+  }
+
+  @Test
+  void manyNewlinesInsideAListDoNotOverflowTheLexer() {
+    String src = "a = [1," + "\n".repeat(200_000) + "2]\n";
+    assertEquals(1, parse(src).items().size());
+  }
+
+  private static String parseError(String src) {
+    return assertThrows(ScoriumException.class, () -> parse(src)).code();
+  }
 }
