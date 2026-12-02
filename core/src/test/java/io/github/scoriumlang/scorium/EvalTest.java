@@ -767,4 +767,19 @@ class EvalTest {
         "scorium::eval::list_size_exceeded",
         assertThrows(EvalException.class, () -> eval("x = h()\n", host)).code());
   }
+
+  @Test
+  void bareReturnGivesNilAndNeverReadsTheNextLine() {
+    List<Entry> entries =
+        eval("fn f() {\n    return\n    z = 5\n}\nfn g() {\n    return }\nx = f()\ny = g()\n");
+    assertEquals(new Value.NilValue(), leaf(entries, "x"));
+    assertEquals(new Value.NilValue(), leaf(entries, "y"));
+  }
+
+  @Test
+  void interpolationNameIsTheLongestIdentRunIncludingDashes() {
+    List<Entry> entries = eval("local a-b = 2\nlocal mod = m\nx = $a-b\nk = $mod+Return\n");
+    assertEquals(new Value.StringValue("2"), leaf(entries, "x"));
+    assertEquals(new Value.StringValue("m+Return"), leaf(entries, "k"));
+  }
 }

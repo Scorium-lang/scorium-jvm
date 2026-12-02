@@ -238,6 +238,26 @@ class ParserTest {
   }
 
   @Test
+  void comparisonsDoNotChain() {
+    for (String src : List.of("x = 1 < 2 < 3\n", "x = 1 == 1 == true\n")) {
+      assertEquals("scorium::parse::unexpected_token", parseError(src), src);
+    }
+  }
+
+  @Test
+  void twoItemsOnOneLineAreAnError() {
+    for (String src : List.of("a = 1 b = 2\n", "fn f() {\n}\nf() f()\n")) {
+      assertEquals("scorium::parse::unexpected_token", parseError(src), src);
+    }
+  }
+
+  @Test
+  void postfixChainsAndOneLineBodiesParse() {
+    String src = "x = c.darken(0.5).lighten(0.5)\ny = (c).darken(1)\nz = [1] == [1]\nn { x = 1 }\n";
+    assertEquals(4, parse(src).items().size());
+  }
+
+  @Test
   void stackExhaustionWhileParsingIsADiagnostic() throws InterruptedException {
     String src = "a = " + "(".repeat(20_000) + "1" + ")".repeat(20_000) + "\n";
     ParseOptions huge = new ParseOptions("t.scor", 1_000_000);
