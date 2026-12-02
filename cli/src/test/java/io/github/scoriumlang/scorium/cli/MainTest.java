@@ -169,4 +169,31 @@ class MainTest {
     Result r = run("check", "/no/such/file.scor");
     assertEquals(1, r.exit());
   }
+
+  @Test
+  void outputIsUtf8WhateverThePlatformEncoding(@TempDir Path dir)
+      throws IOException, InterruptedException {
+    Path file = dir.resolve("config.scor");
+    Files.writeString(file, "s = \"h\u00e9 \ud83d\ude00\"\n", StandardCharsets.UTF_8);
+    String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+    Process p =
+        new ProcessBuilder(
+                java,
+                "-Dstdout.encoding=US-ASCII",
+                "-Dstderr.encoding=US-ASCII",
+                "-Dfile.encoding=US-ASCII",
+                "-cp",
+                System.getProperty("java.class.path"),
+                Main.class.getName(),
+                "eval",
+                file.toString(),
+                "--json")
+            .redirectErrorStream(true)
+            .start();
+    byte[] out = p.getInputStream().readAllBytes();
+    assertEquals(0, p.waitFor());
+    assertTrue(
+        new String(out, StandardCharsets.UTF_8).contains("\"value\": \"h\u00e9 \ud83d\ude00\""),
+        new String(out, StandardCharsets.UTF_8));
+  }
 }

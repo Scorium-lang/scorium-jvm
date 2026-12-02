@@ -1,5 +1,7 @@
 package io.github.scoriumlang.scorium.cli;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
+
 import io.github.scoriumlang.scorium.Document;
 import io.github.scoriumlang.scorium.Entry;
 import io.github.scoriumlang.scorium.Eval;
@@ -14,7 +16,10 @@ import io.github.scoriumlang.scorium.SourceSpan;
 import io.github.scoriumlang.scorium.Value;
 import io.github.scoriumlang.scorium.Values;
 import io.github.scoriumlang.scorium.Version;
+import java.io.FileDescriptor;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -45,7 +50,13 @@ public final class Main {
   private Main() {}
 
   public static void main(String[] args) {
-    System.exit(run(args));
+    // Always UTF-8, whatever the platform locale: JSON output and diagnostics carry source text.
+    System.setOut(new PrintStream(new FileOutputStream(FileDescriptor.out), true, UTF_8));
+    System.setErr(new PrintStream(new FileOutputStream(FileDescriptor.err), true, UTF_8));
+    int exit = run(args);
+    System.out.flush();
+    System.err.flush();
+    System.exit(exit);
   }
 
   static int run(String[] argv) {

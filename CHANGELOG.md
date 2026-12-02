@@ -58,6 +58,9 @@ versions.
 - String `<`, `>`, `<=` and `>=` compare Unicode code points (the same order
   as UTF-8 bytes), not UTF-16 units, so `"😀" > "ﬀ"` is `true` as in the
   other ports.
+- The `scorium` CLI always writes UTF-8 to stdout and stderr, whatever the
+  platform locale; non-ASCII text in JSON output and diagnostics was mangled
+  on non-UTF-8 systems.
 
 ### Changed
 
