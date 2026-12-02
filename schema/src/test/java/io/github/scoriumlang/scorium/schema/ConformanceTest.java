@@ -51,7 +51,7 @@ class ConformanceTest {
 
   private static final Set<String> CAPABILITIES = Set.of();
   private static final List<String> CATEGORIES =
-      List.of("values", "evaluation", "diagnostics", "sandbox");
+      List.of("values", "evaluation", "diagnostics", "sandbox", "script");
 
   @TestFactory
   Stream<DynamicTest> conformanceFixtures() throws IOException, URISyntaxException {
@@ -94,7 +94,16 @@ class ConformanceTest {
     return tests.stream();
   }
 
+  /**
+   * The vendored corpus, or the directory named by the {@code scorium.conformance.dir} system
+   * property (set from the {@code conformanceDir} Gradle property) to run a newer, unvendored
+   * corpus such as a spec branch's {@code conformance/next/} without copying it in.
+   */
   private static Path fixturesRoot() throws URISyntaxException {
+    String override = System.getProperty("scorium.conformance.dir");
+    if (override != null && !override.isBlank()) {
+      return Path.of(override);
+    }
     URL url = ConformanceTest.class.getResource("/conformance/v0.2.1");
     if (url == null) {
       throw new IllegalStateException(
@@ -123,7 +132,9 @@ class ConformanceTest {
       if (fixture.has("files")) {
         tempDir = Files.createTempDirectory("scorium-jvm-conformance-");
         for (Map.Entry<String, Json> e : fixture.get("files").asObj().fields().entrySet()) {
-          Files.writeString(tempDir.resolve(e.getKey()), e.getValue().asString());
+          Path target = tempDir.resolve(e.getKey());
+          Files.createDirectories(target.getParent());
+          Files.writeString(target, e.getValue().asString());
         }
         sourceName = fixture.get("entry").asString();
         sourceText = Files.readString(tempDir.resolve(sourceName));
@@ -138,10 +149,13 @@ class ConformanceTest {
         builder.baseDir(baseDir);
       }
       applyOptions(builder, fixture);
+      List<List<Value>> captured = registerHostOptions(builder, fixture);
+      int maxNesting =
+          optionInt(fixture, "max_nesting_depth", ParseOptions.DEFAULT_MAX_NESTING_DEPTH);
 
       List<Entry> actual;
       try {
-        Document doc = Parser.parse(sourceText, new ParseOptions(sourceName));
+        Document doc = Parser.parse(sourceText, new ParseOptions(sourceName, maxNesting));
         actual = Eval.evaluate(doc, builder.build());
       } catch (ScoriumException e) {
         if (fixture.has("expect_error")) {
@@ -168,6 +182,21 @@ class ConformanceTest {
       assertTrue(
           entriesEqual(expected, actual),
           () -> "entries mismatch:\nexpected " + expected + "\nactual   " + actual);
+      if (fixture.has("expect_captured")) {
+        List<List<Value>> expectedCalls = new ArrayList<>();
+        for (Json call : fixture.get("expect_captured").asArr().items()) {
+          expectedCalls.add(
+              call.asArr().items().stream().map(ConformanceTest::decodeValue).toList());
+        }
+        assertEquals(expectedCalls.size(), captured.size(), "number of `capture` calls");
+        for (int k = 0; k < captured.size(); k++) {
+          List<Value> want = expectedCalls.get(k);
+          List<Value> got = captured.get(k);
+          assertTrue(
+              fixtureValueEquals(new Value.ListValue(want), new Value.ListValue(got)),
+              () -> "captured arguments mismatch: expected " + want + ", actual " + got);
+        }
+      }
     } finally {
       if (tempDir != null) {
         deleteRecursively(tempDir);
@@ -193,20 +222,61 @@ class ConformanceTest {
     return false;
   }
 
+  private static int optionInt(Json fixture, String key, int fallback) {
+    if (!fixture.has("options") || !fixture.get("options").has(key)) {
+      return fallback;
+    }
+    return Math.toIntExact(fixture.get("options").get(key).asLong());
+  }
+
+  /**
+   * Registers {@code options.host_values} and the fixture-only {@code options.host_functions}
+   * catalog (conformance/README.md); returns the argument lists {@code capture} receives.
+   */
+  private static List<List<Value>> registerHostOptions(EvalOptions.Builder builder, Json fixture) {
+    List<List<Value>> captured = new ArrayList<>();
+    if (!fixture.has("options")) {
+      return captured;
+    }
+    Json options = fixture.get("options");
+    if (options.has("host_values")) {
+      for (Map.Entry<String, Json> e : options.get("host_values").asObj().fields().entrySet()) {
+        builder.hostValue(e.getKey(), decodeValue(e.getValue()));
+      }
+    }
+    if (options.has("host_functions")) {
+      for (Json name : options.get("host_functions").asArr().items()) {
+        switch (name.asString()) {
+          case "capture" ->
+              builder.hostFunction(
+                  "capture",
+                  args -> {
+                    captured.add(List.copyOf(args));
+                    return new Value.NilValue();
+                  });
+          case "returns_null" -> builder.hostFunction("returns_null", args -> null);
+          default ->
+              throw new IllegalArgumentException(
+                  "unknown fixture host function `" + name.asString() + "`");
+        }
+      }
+    }
+    return captured;
+  }
+
   private static void applyOptions(EvalOptions.Builder builder, Json fixture) {
     if (!fixture.has("options")) {
       return;
     }
     Json options = fixture.get("options");
-    int maxLoop =
-        options.has("max_loop_iterations")
-            ? (int) options.get("max_loop_iterations").asLong()
-            : SandboxOptions.DEFAULT.maxLoopIterations();
-    int maxDepth =
-        options.has("max_function_call_depth")
-            ? (int) options.get("max_function_call_depth").asLong()
-            : SandboxOptions.DEFAULT.maxFunctionCallDepth();
-    builder.sandbox(new SandboxOptions(maxLoop, maxDepth));
+    builder.sandbox(
+        new SandboxOptions(
+            optionInt(fixture, "max_loop_iterations", SandboxOptions.DEFAULT.maxLoopIterations()),
+            optionInt(
+                fixture, "max_function_call_depth", SandboxOptions.DEFAULT.maxFunctionCallDepth()),
+            optionInt(fixture, "max_eval_steps", SandboxOptions.DEFAULT_MAX_EVAL_STEPS),
+            optionInt(fixture, "max_string_bytes", SandboxOptions.DEFAULT_MAX_STRING_BYTES),
+            optionInt(fixture, "max_list_items", SandboxOptions.DEFAULT_MAX_LIST_ITEMS)));
 
     boolean includesEnabled =
         !options.has("includes_enabled") || options.get("includes_enabled").asBoolean();

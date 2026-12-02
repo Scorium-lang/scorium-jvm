@@ -23,4 +23,10 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // Optional: run another conformance corpus (e.g. a spec branch's conformance/next/) instead of
+    // the vendored one: ./gradlew :schema:test -PconformanceDir=/path/to/conformance/next
+    providers.gradleProperty("conformanceDir").orNull?.let {
+        systemProperty("scorium.conformance.dir", it)
+        inputs.dir(it)
+    }
 }
