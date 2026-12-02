@@ -451,6 +451,69 @@ class EvalTest {
   }
 
   @Test
+  void reassignmentStopsAtNodeBoundaries() {
+    List<Entry> entries =
+        eval(
+            """
+        local x = 1
+        n {
+            x = 2
+        }
+        y = x
+        """);
+    assertEquals(new Value.IntValue(2), leaf(node(entries, "n").children(), "x"));
+    assertEquals(new Value.IntValue(1), leaf(entries, "y"));
+  }
+
+  @Test
+  void localsDeclaredInTheSameNodeBodyAreStillReassignable() {
+    List<Entry> entries =
+        eval(
+            """
+        n {
+            local x = 1
+            x = 2
+            if true then
+                x = x + 1
+            end
+            y = x
+        }
+        local i = 0
+        while i < 3 do
+            i = i + 1
+        end
+        r = i
+        """);
+    List<Entry> children = node(entries, "n").children();
+    assertEquals(1, children.size());
+    assertEquals(new Value.IntValue(3), leaf(children, "y"));
+    assertEquals(new Value.IntValue(3), leaf(entries, "r"));
+  }
+
+  @Test
+  void parametersAndLoopVariablesAreNeverReassigned() {
+    List<Entry> entries =
+        eval(
+            """
+        fn f(a) {
+            a = a + 1
+            return a
+        }
+        x = f(1)
+        for i = 1, 2 do
+            i = 5
+        end
+        """);
+    assertEquals(new Value.IntValue(1), leaf(entries, "x"));
+    assertEquals(new Value.IntValue(2), leaf(entries, "a"));
+    assertEquals(
+        2,
+        entries.stream()
+            .filter(e -> e instanceof Entry.LeafEntry l && l.key().equals("i"))
+            .count());
+  }
+
+  @Test
   void scriptWithBracesInLuaStringsStillRaisesScriptError() {
     EvalException e =
         assertThrows(EvalException.class, () -> eval("script {\n  local s = \"}\"\n}\n"));

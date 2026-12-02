@@ -58,6 +58,11 @@ versions.
   `scorium::lex::integer_out_of_range` instead of being silently clamped.
   This includes `-9223372036854775808` (the minus is unary); write
   `-9223372036854775807 - 1`.
+- `key = value` inside a node body only reassigns a `local` declared in that
+  same body (scorium-spec §1, as in scorium-rs). A `local` from an enclosing
+  node, or from the function whose body opens the node, is no longer
+  overwritten; the leaf is emitted instead. Function parameters and `for`
+  loop variables are still never reassigned.
 
 ## [0.1.0] - 2026-09-01
 

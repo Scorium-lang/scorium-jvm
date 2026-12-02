@@ -130,12 +130,15 @@ public final class Eval {
   }
 
   /**
-   * §1's leaf-reassignment rule: only a {@code local} binding is updated in place; a param/loop-var
-   * binding of the same name is NOT reassigned (the leaf still emits). Stops at the first
-   * (innermost) match either way -- lexical shadowing.
+   * §1's leaf-reassignment rule, matching scorium-rs: {@code key = value} updates a {@code local}
+   * in place only when that local was declared inside the innermost open node body (or anywhere
+   * when no node is open). A local declared outside that body -- in an enclosing node, or in the
+   * function whose body opened the node -- is out of reach, and the leaf emits. A function
+   * parameter or {@code for}-loop variable is never reassigned this way either, so a leaf named
+   * like one still emits. Stops at the first (innermost) match -- lexical shadowing.
    */
   private static boolean setLocalIfExists(EvalContext ctx, String name, Value value) {
-    for (int idx = ctx.locals.size() - 1; idx >= 0; idx--) {
+    for (int idx = ctx.locals.size() - 1; idx >= ctx.nodeBoundary; idx--) {
       Binding b = ctx.locals.get(idx).get(name);
       if (b != null) {
         if (!b.reassignable) {
@@ -180,6 +183,7 @@ public final class Eval {
         List<Entry> children = new ArrayList<>();
         EvalContext childCtx = new EvalContext(ctx);
         childCtx.sink = children;
+        childCtx.nodeBoundary = ctx.locals.size();
         Flow f = evalBlockScoped(body, childCtx);
         if (f instanceof Flow.Return) {
           yield f;

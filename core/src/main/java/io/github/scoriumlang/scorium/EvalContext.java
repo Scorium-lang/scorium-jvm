@@ -57,6 +57,13 @@ final class EvalContext {
    */
   final IncludeResolver includeResolver;
 
+  /**
+   * Index into {@link #locals} of the innermost open node body's own frame (0 outside any node).
+   * {@code key = value} only reassigns a {@code local} found at or above it (scorium-spec §1
+   * "Reassignment"). Set on the copy made for a node body; inherited by include copies.
+   */
+  int nodeBoundary;
+
   final int maxLoopIterations;
   final int maxFunctionCallDepth;
   final EvalBudget budget;
@@ -112,6 +119,7 @@ final class EvalContext {
         other.maxLoopIterations,
         other.maxFunctionCallDepth,
         other.budget);
+    this.nodeBoundary = other.nodeBoundary;
   }
 
   Map<String, Binding> currentFrame() {
