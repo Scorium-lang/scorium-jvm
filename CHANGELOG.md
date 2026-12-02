@@ -74,6 +74,12 @@ versions.
   failure: a lex, parse, evaluation or read error is reported as the `check
   --json` envelope (`ok: false` plus `diagnostics`) on stdout instead of
   human text on stderr.
+- A configured `max_function_call_depth` above the default (256) is
+  reachable: `Eval.evaluate` then runs the evaluation on a thread whose
+  stack is sized for that depth, so `f(5000)` with a limit of 10000 returns
+  instead of failing with `call_depth_exceeded`. If a host thread's stack
+  still runs out, the result is `call_depth_exceeded`, never a
+  `StackOverflowError`.
 
 ### Changed
 

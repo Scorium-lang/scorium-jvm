@@ -370,13 +370,44 @@ class EvalTest {
   }
 
   @Test
-  void hugeCallDepthLimitFailsWithADiagnosticNotAStackOverflow() {
+  void recursionWithinALargeConfiguredDepthDoesNotOverflow() {
     EvalOptions options =
-        EvalOptions.builder().sandbox(new SandboxOptions(1_000_000, 50_000_000)).build();
-    EvalException e =
-        assertThrows(
-            EvalException.class,
-            () -> eval("fn f(n) {\n    return f(n + 1)\n}\nx = f(0)\n", options));
+        EvalOptions.builder().sandbox(new SandboxOptions(1_000_000, 10_000)).build();
+    List<Entry> entries =
+        eval(
+            "fn f(n) {\n    if n == 0 then\n        return 0\n    end\n"
+                + "    return f(n - 1) + 1\n}\nx = f(5000)\n",
+            options);
+    assertEquals(new Value.IntValue(5000), leaf(entries, "x"));
+  }
+
+  @Test
+  void exhaustedHostStackIsCallDepthExceededNotAStackOverflow() throws InterruptedException {
+    // Each call level nests 200 parentheses, so a 256 KiB thread stack runs out well before the
+    // default depth of 256: the evaluator must turn that into the call-depth diagnostic.
+    String src =
+        "fn f(n) {\n    return "
+            + "(".repeat(200)
+            + "f(n + 1)"
+            + ")".repeat(200)
+            + "\n}\nx = f(0)\n";
+    Document doc = Parser.parse(src, null);
+    Object[] outcome = new Object[1];
+    Thread small =
+        new Thread(
+            null,
+            () -> {
+              try {
+                outcome[0] = Eval.evaluate(doc, null);
+              } catch (Throwable t) {
+                outcome[0] = t;
+              }
+            },
+            "small-stack",
+            256 * 1024);
+    small.start();
+    small.join();
+    EvalException e = assertInstanceOf(EvalException.class, outcome[0]);
     assertEquals("scorium::eval::call_depth_exceeded", e.code());
   }
 

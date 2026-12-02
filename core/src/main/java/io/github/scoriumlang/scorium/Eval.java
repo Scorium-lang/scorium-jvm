@@ -19,8 +19,66 @@ public final class Eval {
 
   private Eval() {}
 
+  /** Stack reserved per allowed Scorium call level when evaluating on a dedicated thread. */
+  private static final long STACK_BYTES_PER_CALL_LEVEL = 8 * 1024;
+
+  private static final long MAX_EVAL_STACK_BYTES = 256L << 20;
+
+  /**
+   * Evaluates {@code doc}. With a {@link SandboxOptions#maxFunctionCallDepth()} above the default,
+   * evaluation runs on a dedicated thread whose stack is sized for that depth (scorium-spec §3: a
+   * configured depth must be reachable without exhausting the host stack), and this call blocks
+   * until it finishes; host functions then run on that thread. If even that stack runs out, the
+   * evaluation fails with {@code scorium::eval::call_depth_exceeded}, never a {@link
+   * StackOverflowError}.
+   */
   public static List<Entry> evaluate(Document doc, EvalOptions options) {
     EvalOptions opts = options == null ? EvalOptions.DEFAULT : options;
+    int depth = opts.sandbox().maxFunctionCallDepth();
+    if (depth <= SandboxOptions.DEFAULT.maxFunctionCallDepth()) {
+      return evaluateHere(doc, opts);
+    }
+    long stackBytes =
+        Math.min(MAX_EVAL_STACK_BYTES, (1L << 20) + depth * STACK_BYTES_PER_CALL_LEVEL);
+    Object[] outcome = new Object[1];
+    Thread worker =
+        new Thread(
+            null,
+            () -> {
+              try {
+                outcome[0] = evaluateHere(doc, opts);
+              } catch (RuntimeException | Error e) {
+                outcome[0] = e;
+              }
+            },
+            "scorium-eval",
+            stackBytes);
+    worker.start();
+    boolean interrupted = false;
+    while (true) {
+      try {
+        worker.join();
+        break;
+      } catch (InterruptedException e) {
+        // Evaluation has no cancellation points; finish waiting and restore the flag.
+        interrupted = true;
+      }
+    }
+    if (interrupted) {
+      Thread.currentThread().interrupt();
+    }
+    if (outcome[0] instanceof RuntimeException e) {
+      throw e;
+    }
+    if (outcome[0] instanceof Error e) {
+      throw e;
+    }
+    @SuppressWarnings("unchecked")
+    List<Entry> entries = (List<Entry>) outcome[0];
+    return entries;
+  }
+
+  private static List<Entry> evaluateHere(Document doc, EvalOptions opts) {
     SandboxOptions sandbox = opts.sandbox();
     String baseDir = opts.baseDir();
     if (baseDir == null) {
