@@ -538,6 +538,103 @@ class EvalTest {
     assertEquals(new Value.IntValue(1), ((Entry.LeafEntry) entries.get(2)).value());
   }
 
+  private static EvalOptions includeOptions(Path base, boolean allowParentTraversal) {
+    return EvalOptions.builder()
+        .baseDir(base.toString())
+        .includePolicy(new IncludePolicy(true, allowParentTraversal))
+        .build();
+  }
+
+  private static String includeError(String src, EvalOptions options) {
+    return assertThrows(EvalException.class, () -> eval(src, options)).code();
+  }
+
+  @Test
+  void absolutePathsStayDeniedEvenWithParentTraversalAllowed(@TempDir Path dir) throws IOException {
+    Path secret = dir.resolve("secret.scor");
+    Files.writeString(secret, "s = 1\n");
+    Path root = Files.createDirectory(dir.resolve("root"));
+    String src = "include \"" + secret.toString().replace("\\", "\\\\") + "\"\n";
+    assertEquals(
+        "scorium::eval::include_path_denied", includeError(src, includeOptions(root, true)));
+    assertEquals(
+        "scorium::eval::include_path_denied", includeError(src, includeOptions(root, false)));
+  }
+
+  @Test
+  void parentTraversalIsAllowedOnlyWhenOptedIn(@TempDir Path dir) throws IOException {
+    Files.writeString(dir.resolve("shared.scor"), "s = 1\n");
+    Path root = Files.createDirectory(dir.resolve("root"));
+    String src = "include \"../shared.scor\"\n";
+    assertEquals(
+        "scorium::eval::include_path_denied", includeError(src, includeOptions(root, false)));
+    List<Entry> entries = eval(src, includeOptions(root, true));
+    assertEquals(new Value.IntValue(1), leaf(entries, "s"));
+  }
+
+  @Test
+  void symlinkEscapesStayDeniedEvenWithParentTraversalAllowed(@TempDir Path dir)
+      throws IOException {
+    Path outside = Files.createDirectory(dir.resolve("outside"));
+    Files.writeString(outside.resolve("secret.scor"), "s = 1\n");
+    Path root = Files.createDirectory(dir.resolve("root"));
+    Path sub = Files.createDirectory(root.resolve("sub"));
+    try {
+      Files.createSymbolicLink(root.resolve("link.scor"), outside.resolve("secret.scor"));
+      Files.createSymbolicLink(sub.resolve("up.scor"), outside.resolve("secret.scor"));
+      Files.createSymbolicLink(root.resolve("dangling.scor"), dir.resolve("missing.scor"));
+    } catch (UnsupportedOperationException | IOException e) {
+      org.junit.jupiter.api.Assumptions.abort("symlinks unavailable: " + e);
+    }
+    for (boolean allow : new boolean[] {false, true}) {
+      assertEquals(
+          "scorium::eval::include_path_denied",
+          includeError("include \"link.scor\"\n", includeOptions(root, allow)));
+      assertEquals(
+          "scorium::eval::include_path_denied",
+          includeError("include \"dangling.scor\"\n", includeOptions(root, allow)));
+    }
+    // `..` widens the root by exactly the levels it climbs: from root/sub, `../link.scor` may
+    // reach root/, but the symlink inside it still escapes further.
+    assertEquals(
+        "scorium::eval::include_path_denied",
+        includeError("include \"../link.scor\"\n", includeOptions(sub, true)));
+    assertEquals(
+        "scorium::eval::include_path_denied",
+        includeError("include \"up.scor\"\n", includeOptions(sub, true)));
+  }
+
+  @Test
+  void missingIncludeIsStillAnIoError(@TempDir Path dir) {
+    assertEquals(
+        "scorium::eval::include_io",
+        includeError("include \"missing.scor\"\n", includeOptions(dir, false)));
+  }
+
+  @Test
+  void relativeAndEmptyBaseDirsAreMadeAbsoluteFirst(@TempDir Path dir) throws IOException {
+    Files.writeString(dir.resolve("a.scor"), "s = 1\n");
+    String relativeBase = Path.of("").toAbsolutePath().relativize(dir.toAbsolutePath()).toString();
+    EvalOptions relative = EvalOptions.builder().baseDir(relativeBase).build();
+    assertEquals(new Value.IntValue(1), leaf(eval("include \"a.scor\"\n", relative), "s"));
+    // An empty base means the working directory; a missing file there is an I/O error, not a
+    // blanket denial.
+    EvalOptions empty = EvalOptions.builder().baseDir("").build();
+    assertEquals(
+        "scorium::eval::include_io",
+        includeError("include \"scorium-no-such-include.scor\"\n", empty));
+  }
+
+  @Test
+  void filesystemRootWorksAsTheIncludeRoot(@TempDir Path dir) throws IOException {
+    Path real = dir.toRealPath();
+    Files.writeString(real.resolve("a.scor"), "s = 1\n");
+    Path root = real.getRoot();
+    String relative = root.relativize(real.resolve("a.scor")).toString().replace('\\', '/');
+    EvalOptions options = includeOptions(root, false);
+    assertEquals(new Value.IntValue(1), leaf(eval("include \"" + relative + "\"\n", options), "s"));
+  }
+
   @Test
   void scriptWithBracesInLuaStringsStillRaisesScriptError() {
     EvalException e =
