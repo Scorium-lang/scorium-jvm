@@ -449,4 +449,11 @@ class EvalTest {
     assertEquals(
         new Value.IntValue(Long.MIN_VALUE), leaf(eval("x = -9223372036854775807 - 1\n"), "x"));
   }
+
+  @Test
+  void scriptWithBracesInLuaStringsStillRaisesScriptError() {
+    EvalException e =
+        assertThrows(EvalException.class, () -> eval("script {\n  local s = \"}\"\n}\n"));
+    assertEquals("scorium::eval::script_error", e.code());
+  }
 }

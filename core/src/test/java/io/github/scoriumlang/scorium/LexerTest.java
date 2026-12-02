@@ -198,4 +198,22 @@ class LexerTest {
     }
     assertEquals(Long.MAX_VALUE, lex("x = 9223372036854775807\n").get(2).intValue());
   }
+
+  @Test
+  void scriptBodyScanningSkipsLuaStringsAndComments() {
+    String body =
+        "\n  local s = \"}\"\n  local q = '{'\n  local e = \"\\\"}\"\n  -- }\n"
+            + "  local t = [[}]]\n  --[==[ } ]==]\n  local u = [=[ ]] } ]=]\n";
+    List<Token> tokens = lex("script {" + body + "}\nx = 1\n");
+    assertEquals(TokenKind.RAWSCRIPT, tokens.get(1).kind());
+    assertEquals(body, tokens.get(1).scriptRaw());
+    assertEquals("x", tokens.get(3).text());
+  }
+
+  @Test
+  void unterminatedLuaLongBracketInAScriptIsUnexpectedEof() {
+    ScoriumException e =
+        assertThrows(ScoriumException.class, () -> lex("script {\n  local t = [[ }\n}\n"));
+    assertEquals("scorium::parse::unexpected_eof", e.code());
+  }
 }

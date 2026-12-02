@@ -330,10 +330,10 @@ public final class Lexer {
 
   /**
    * Captures {@code script { raw_lua_text }} verbatim from raw source (never tokenized as Scorium,
-   * never reformatted; scorium-spec §1), by naive brace-depth counting. Known limitation, not
-   * exercised by any fixture: this doesn't understand Lua's own string/comment syntax, so a {@code
-   * {}/{@code }} inside a Lua string or comment would miscount -- scorium-rust's own lexer is more
-   * careful here.
+   * never reformatted; scorium-spec §1) up to its matching {@code }}. Ported from scorium-rs's
+   * {@code scan_script_body}: Lua short strings ({@code "..."}, {@code '...'}), line comments and
+   * long brackets ({@code [[...]]}, {@code [==[...]==]}, {@code --[[...]]}) are skipped while
+   * balancing braces, so a brace inside one of them neither opens nor closes the body.
    */
   private Token lexScriptBody() {
     while (pos < src.length()) {
@@ -355,23 +355,83 @@ public final class Lexer {
     pos++;
     int bodyStart = pos;
     int depth = 1;
-    while (pos < src.length() && depth > 0) {
+    while (pos < src.length()) {
       char ch = src.charAt(pos);
-      if (ch == '{') {
+      if (ch == '"' || ch == '\'') {
+        skipLuaShortString(ch);
+      } else if (ch == '-' && at(pos + 1) == '-') {
+        int commentStart = pos;
+        pos += 2;
+        int opener = luaLongBracketAt(pos);
+        if (opener >= 0) {
+          skipLuaLongBracket(opener, commentStart);
+        } else {
+          while (pos < src.length() && src.charAt(pos) != '\n') {
+            pos++;
+          }
+        }
+      } else if (ch == '[' && luaLongBracketAt(pos) >= 0) {
+        skipLuaLongBracket(luaLongBracketAt(pos), pos);
+      } else if (ch == '{') {
         depth++;
+        pos++;
       } else if (ch == '}') {
         depth--;
-      }
-      if (depth > 0) {
+        if (depth == 0) {
+          String raw = src.substring(bodyStart, pos);
+          pos++; // consume the closing '}'
+          return emit(Token.rawScript(src.substring(start, pos), start, raw));
+        }
+        pos++;
+      } else {
         pos++;
       }
     }
-    if (depth != 0) {
-      throw fail("scorium::parse::unexpected_eof", "unterminated script block", start, pos);
+    throw fail("scorium::parse::unexpected_eof", "unterminated script block", start, pos);
+  }
+
+  /** Skips a Lua {@code "..."}/{@code '...'} string, honoring backslash escapes. */
+  private void skipLuaShortString(char quote) {
+    pos++; // opening quote
+    while (pos < src.length()) {
+      char c = src.charAt(pos++);
+      if (c == '\\') {
+        pos++;
+      } else if (c == quote) {
+        return;
+      }
     }
-    String raw = src.substring(bodyStart, pos);
-    pos++; // consume the closing '}'
-    return emit(Token.rawScript(src.substring(start, pos), start, raw));
+  }
+
+  /**
+   * Returns the number of {@code =} in a Lua long-bracket opener ({@code [[}, {@code [=[}, ...)
+   * starting at {@code at}, or -1 if there is none.
+   */
+  private int luaLongBracketAt(int at) {
+    if (at(at) != '[') {
+      return -1;
+    }
+    int cursor = at + 1;
+    while (at(cursor) == '=') {
+      cursor++;
+    }
+    return at(cursor) == '[' ? cursor - at - 1 : -1;
+  }
+
+  /** Skips a long bracket opened at {@code pos} with {@code equals} {@code =} signs. */
+  private void skipLuaLongBracket(int equals, int errorStart) {
+    pos += equals + 2;
+    String close = "]" + "=".repeat(equals) + "]";
+    int end = src.indexOf(close, pos);
+    if (end < 0) {
+      pos = src.length();
+      throw fail(
+          "scorium::parse::unexpected_eof",
+          "unterminated Lua long bracket in the script body",
+          errorStart,
+          pos);
+    }
+    pos = end + close.length();
   }
 
   private Token lexBlockComment(int start) {

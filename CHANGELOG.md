@@ -40,6 +40,10 @@ versions.
   (so `"\n\nx = 1"` formats idempotently) and keeps comments that sit right
   before a closing `}`, `elseif`, `else` or `end` instead of deleting them.
   They are recorded in the new `Trivia.closing()`.
+- A `script {}` body may contain braces inside Lua strings, long strings and
+  comments (`local s = "}"`, `-- }`, `[[}]]`); the body is scanned the way
+  scorium-rs scans it. `script {}` still raises
+  `scorium::eval::script_error`.
 
 ### Changed
 
