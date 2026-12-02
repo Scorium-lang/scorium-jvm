@@ -165,4 +165,13 @@ class FormatterTest {
       assertEquals(once, format(once), src);
     }
   }
+
+  @Test
+  void floatsUseShortestPlainDigitsAndDurationsNeverClamp() {
+    assertEquals(
+        "x = 0.0000001\ny = 100000000000000000000000.0\n",
+        format("x = 0.0000001\ny = 100000000000000000000000.0\n"));
+    assertEquals("d = 10000000000000000000ms\n", format("d = 10000000000000000000ms\n"));
+    assertEquals("c = #ABCDEF\n", format("c = #abcdef\n"));
+  }
 }
