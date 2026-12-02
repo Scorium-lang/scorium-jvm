@@ -646,9 +646,14 @@ class EvalTest {
           includeError("include \"dangling.scor\"\n", includeOptions(root, allow)));
     }
     // `a/../../secret.scor` is root/secret.scor through the symlink (root/x/y/../..), but
-    // root/../secret.scor lexically: the physical file is what is checked and read.
-    List<Entry> entries = eval("include \"a/../../secret.scor\"\n", includeOptions(root, true));
-    assertEquals(new Value.IntValue(1), leaf(entries, "inside"));
+    // root/../secret.scor lexically: the physical file is what is checked and read. Windows
+    // resolves `..` lexically before following links, so this part only holds on POSIX systems.
+    if (!System.getProperty("os.name", "")
+        .toLowerCase(java.util.Locale.ROOT)
+        .startsWith("windows")) {
+      List<Entry> entries = eval("include \"a/../../secret.scor\"\n", includeOptions(root, true));
+      assertEquals(new Value.IntValue(1), leaf(entries, "inside"));
+    }
   }
 
   @Test
@@ -660,10 +665,18 @@ class EvalTest {
 
   @Test
   void relativeAndEmptyBaseDirsAreMadeAbsoluteFirst(@TempDir Path dir) throws IOException {
-    Files.writeString(dir.resolve("a.scor"), "s = 1\n");
-    String relativeBase = Path.of("").toAbsolutePath().relativize(dir.toAbsolutePath()).toString();
-    EvalOptions relative = EvalOptions.builder().baseDir(relativeBase).build();
-    assertEquals(new Value.IntValue(1), leaf(eval("include \"a.scor\"\n", relative), "s"));
+    // A relative base needs a directory reachable from the working directory; on Windows the
+    // temp dir can sit on another drive, so the directory is created under build/ instead.
+    Path relativeDir =
+        Files.createTempDirectory(Files.createDirectories(Path.of("build")), "relbase");
+    try {
+      Files.writeString(relativeDir.resolve("a.scor"), "s = 1\n");
+      EvalOptions relative = EvalOptions.builder().baseDir(relativeDir.toString()).build();
+      assertEquals(new Value.IntValue(1), leaf(eval("include \"a.scor\"\n", relative), "s"));
+    } finally {
+      Files.deleteIfExists(relativeDir.resolve("a.scor"));
+      Files.deleteIfExists(relativeDir);
+    }
     // An empty base means the working directory; a missing file there is an I/O error, not a
     // blanket denial.
     EvalOptions empty = EvalOptions.builder().baseDir("").build();
