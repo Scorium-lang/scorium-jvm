@@ -44,6 +44,11 @@ versions.
   comments (`local s = "}"`, `-- }`, `[[}]]`); the body is scanned the way
   scorium-rs scans it. `script {}` still raises
   `scorium::eval::script_error`.
+- A `for` loop whose start, stop and step are all integers counts in exact
+  64-bit integers: `for i = 9007199254740993, 9007199254740993` runs once
+  instead of exhausting the loop budget, and a step that would overflow ends
+  the loop. A whole float outside the integer range binds the loop variable
+  as a float instead of a clamped integer.
 
 ### Changed
 

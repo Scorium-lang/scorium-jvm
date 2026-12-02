@@ -253,31 +253,61 @@ public final class Eval {
     return Values.isTruthy(evalExpr(expr, ctx));
   }
 
+  /**
+   * A numeric {@code for} loop (scorium-spec §3). When start, stop and step are all {@code Int} the
+   * loop counts in exact 64-bit integers, so values above 2^53 neither round nor stall, and a step
+   * that would overflow ends the loop. Otherwise it counts in {@code double}, binding the loop
+   * variable as an {@code Int} whenever the current value is whole and in range.
+   */
   private static Flow evalFor(ItemKind.ForStmt it, EvalContext ctx) {
-    double startN = Values.requireNumber(evalExpr(it.start(), ctx));
-    double stopN = Values.requireNumber(evalExpr(it.stop(), ctx));
-    double stepN = it.step() != null ? Values.requireNumber(evalExpr(it.step(), ctx)) : 1.0;
+    Value start = evalExpr(it.start(), ctx);
+    Value stop = evalExpr(it.stop(), ctx);
+    Value step = it.step() != null ? evalExpr(it.step(), ctx) : new Value.IntValue(1);
+    if (start instanceof Value.IntValue(long first)
+        && stop instanceof Value.IntValue(long last)
+        && step instanceof Value.IntValue(long inc)) {
+      if (inc == 0) {
+        throw new EvalException("scorium::eval::type_error", "a `for` step of 0 is invalid");
+      }
+      long i = first;
+      while (inc > 0 ? i <= last : i >= last) {
+        Flow f = runForBody(it, new Value.IntValue(i), ctx);
+        if (f instanceof Flow.Return) {
+          return f;
+        }
+        try {
+          i = Math.addExact(i, inc);
+        } catch (ArithmeticException overflow) {
+          break;
+        }
+      }
+      return Flow.NORMAL;
+    }
+    double startN = Values.requireNumber(start);
+    double stopN = Values.requireNumber(stop);
+    double stepN = Values.requireNumber(step);
     if (stepN == 0) {
       throw new EvalException("scorium::eval::type_error", "a `for` step of 0 is invalid");
     }
     for (double i = startN; (stepN > 0 && i <= stopN) || (stepN < 0 && i >= stopN); i += stepN) {
-      checkLoopBudget(ctx);
-      Value loopVal =
-          (i == Math.floor(i) && !Double.isInfinite(i))
-              ? new Value.IntValue((long) i)
-              : new Value.FloatValue(i);
-      ctx.locals.add(new LinkedHashMap<>(Map.of(it.varName(), new Binding(loopVal, false))));
-      Flow f;
-      try {
-        f = evalItems(it.body(), ctx);
-      } finally {
-        ctx.locals.remove(ctx.locals.size() - 1);
-      }
+      boolean wholeInRange = i == Math.floor(i) && i >= -0x1p63 && i < 0x1p63;
+      Value loopVal = wholeInRange ? new Value.IntValue((long) i) : new Value.FloatValue(i);
+      Flow f = runForBody(it, loopVal, ctx);
       if (f instanceof Flow.Return) {
         return f;
       }
     }
     return Flow.NORMAL;
+  }
+
+  private static Flow runForBody(ItemKind.ForStmt it, Value loopVal, EvalContext ctx) {
+    checkLoopBudget(ctx);
+    ctx.locals.add(new LinkedHashMap<>(Map.of(it.varName(), new Binding(loopVal, false))));
+    try {
+      return evalItems(it.body(), ctx);
+    } finally {
+      ctx.locals.remove(ctx.locals.size() - 1);
+    }
   }
 
   /**

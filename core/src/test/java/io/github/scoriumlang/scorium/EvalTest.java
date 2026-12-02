@@ -514,6 +514,31 @@ class EvalTest {
   }
 
   @Test
+  void integerForLoopsCountInExactIntegers() {
+    List<Entry> once = eval("for i = 9007199254740993, 9007199254740993 do\n    x = i\nend\n");
+    assertEquals(1, once.size());
+    assertEquals(new Value.IntValue(9007199254740993L), leaf(once, "x"));
+
+    List<Entry> top = eval("for i = 9223372036854775806, 9223372036854775807 do\n    x = i\nend\n");
+    assertEquals(2, top.size());
+    assertEquals(new Value.IntValue(Long.MAX_VALUE), ((Entry.LeafEntry) top.get(1)).value());
+
+    List<Entry> down =
+        eval("for i = -9223372036854775807, -9223372036854775807 - 1, -1 do\n    x = i\nend\n");
+    assertEquals(2, down.size());
+    assertEquals(new Value.IntValue(Long.MIN_VALUE), ((Entry.LeafEntry) down.get(1)).value());
+  }
+
+  @Test
+  void floatForLoopsStillWork() {
+    List<Entry> entries = eval("for i = 0, 1, 0.5 do\n    x = i\nend\n");
+    assertEquals(3, entries.size());
+    assertEquals(new Value.IntValue(0), ((Entry.LeafEntry) entries.get(0)).value());
+    assertEquals(new Value.FloatValue(0.5), ((Entry.LeafEntry) entries.get(1)).value());
+    assertEquals(new Value.IntValue(1), ((Entry.LeafEntry) entries.get(2)).value());
+  }
+
+  @Test
   void scriptWithBracesInLuaStringsStillRaisesScriptError() {
     EvalException e =
         assertThrows(EvalException.class, () -> eval("script {\n  local s = \"}\"\n}\n"));
