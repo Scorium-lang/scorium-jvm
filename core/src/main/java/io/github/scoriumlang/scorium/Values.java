@@ -62,8 +62,18 @@ public final class Values {
    * 1e7)} where Go's {@code 'f'} mode never does -- {@link java.math.BigDecimal} losslessly
    * re-renders those same digits in plain form without recomputing them. Package-private: {@link
    * Format} reuses this directly rather than duplicating it.
+   *
+   * <p>Non-finite values have no decimal digits at all, so they use scorium-rs's display spellings
+   * ({@code inf}, {@code -inf}, {@code NaN}) instead of reaching {@link java.math.BigDecimal},
+   * which cannot represent them.
    */
   static String formatFloatPlain(double f) {
+    if (Double.isNaN(f)) {
+      return "NaN";
+    }
+    if (Double.isInfinite(f)) {
+      return f > 0 ? "inf" : "-inf";
+    }
     if (f == 0.0) {
       // BigDecimal has no negative zero; Go's formatter preserves the sign bit.
       return Double.doubleToRawLongBits(f) != 0 ? "-0" : "0";

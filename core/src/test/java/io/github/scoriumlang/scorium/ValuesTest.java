@@ -112,6 +112,19 @@ class ValuesTest {
   }
 
   @Test
+  void nonFiniteFloatsFormatWithoutCrashing() {
+    assertEquals("inf", Values.formatFloatPlain(Double.POSITIVE_INFINITY));
+    assertEquals("-inf", Values.formatFloatPlain(Double.NEGATIVE_INFINITY));
+    assertEquals("NaN", Values.formatFloatPlain(Double.NaN));
+    assertEquals("inf", Values.displayValue(new Value.FloatValue(Double.POSITIVE_INFINITY)));
+    assertEquals("NaN", Values.toDisplayForm(new Value.FloatValue(Double.NaN)));
+    assertEquals(
+        "infms",
+        Values.durationToString(
+            new Value.DurationValue(Double.POSITIVE_INFINITY, DurationUnit.MS)));
+  }
+
+  @Test
   void nilIsFalsyEverythingElseIsTruthy() {
     assertFalse(Values.isTruthy(new Value.NilValue()));
     assertFalse(Values.isTruthy(new Value.BoolValue(false)));

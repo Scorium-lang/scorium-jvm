@@ -9,6 +9,11 @@ versions.
 
 ## [Unreleased]
 
+### Fixed
+
+- Non-finite floats (`inf`, `-inf`, `NaN`) no longer crash `eval`, `check`,
+  or `$`-interpolation; they display as `inf`, `-inf` and `NaN`.
+
 ## [0.1.0] - 2026-09-01
 
 ### Added

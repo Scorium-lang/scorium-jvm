@@ -56,6 +56,16 @@ class EvalTest {
   }
 
   @Test
+  void interpolatingANonFiniteFloatDoesNotCrash() {
+    EvalOptions options =
+        EvalOptions.builder()
+            .hostValue("big", new Value.FloatValue(Double.POSITIVE_INFINITY))
+            .build();
+    List<Entry> entries = eval("@inf = big * big\ns = v$inf\n", options);
+    assertEquals(new Value.StringValue("vinf"), leaf(entries, "s"));
+  }
+
+  @Test
   void undefinedInterpolationIsAnError() {
     EvalException e = assertThrows(EvalException.class, () -> eval("binding = $nope+Return"));
     assertEquals("scorium::eval::undefined_interpolation", e.code());
