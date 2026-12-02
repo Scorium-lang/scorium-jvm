@@ -105,6 +105,7 @@ public final class Eval {
             sandbox.maxFunctionCallDepth(),
             new EvalBudget());
     ctx.includeRoot = baseDir;
+    ctx.sandbox = sandbox;
     Flow f;
     try {
       f = evalItems(doc.items(), ctx);
@@ -384,7 +385,7 @@ public final class Eval {
         && !ctx.functions.containsKey(name)
         && ctx.hostFunctions.get(name) instanceof HostFunction hostFn) {
       List<Value> args = evalExprs(argExprs, ctx);
-      Value result = callHost(name, hostFn, args);
+      Value result = callHost(name, hostFn, args, ctx);
       ctx.sink.add(new Entry.HostCallEntry(name, args, result, span));
       return;
     }
@@ -601,6 +602,84 @@ public final class Eval {
               + ctx.maxLoopIterations
               + " iterations); this program may not terminate");
     }
+    countStep(ctx);
+  }
+
+  /**
+   * Counts one evaluation step (scorium-spec §3): a loop iteration about to run, or a Scorium or
+   * host function call starting. A limit of N allows exactly N steps.
+   */
+  private static void countStep(EvalContext ctx) {
+    ctx.budget.stepsUsed++;
+    if (ctx.budget.stepsUsed > ctx.sandbox.maxEvalSteps()) {
+      throw new EvalException(
+          "scorium::eval::step_budget_exceeded",
+          "evaluation step budget exceeded ("
+              + ctx.sandbox.maxEvalSteps()
+              + " loop iterations and function calls)");
+    }
+  }
+
+  /** Enforces the string size limit (UTF-8 bytes) on a string value about to be produced. */
+  private static Value.StringValue checkedString(String s, EvalContext ctx) {
+    int limit = ctx.sandbox.maxStringBytes();
+    if ((long) s.length() * 3 > limit && utf8Length(s) > limit) {
+      throw stringTooLarge(ctx);
+    }
+    return new Value.StringValue(s);
+  }
+
+  private static EvalException stringTooLarge(EvalContext ctx) {
+    return new EvalException(
+        "scorium::eval::string_size_exceeded",
+        "a string is longer than the limit of " + ctx.sandbox.maxStringBytes() + " UTF-8 bytes");
+  }
+
+  private static long utf8Length(String s) {
+    long bytes = 0;
+    for (int k = 0; k < s.length(); k++) {
+      char c = s.charAt(k);
+      if (c < 0x80) {
+        bytes += 1;
+      } else if (c < 0x800) {
+        bytes += 2;
+      } else if (Character.isHighSurrogate(c)
+          && k + 1 < s.length()
+          && Character.isLowSurrogate(s.charAt(k + 1))) {
+        bytes += 4;
+        k++;
+      } else {
+        bytes += 3;
+      }
+    }
+    return bytes;
+  }
+
+  private static Value.ListValue checkedList(List<Value> items, EvalContext ctx) {
+    if (items.size() > ctx.sandbox.maxListItems()) {
+      throw listTooLarge(ctx);
+    }
+    return new Value.ListValue(items);
+  }
+
+  private static EvalException listTooLarge(EvalContext ctx) {
+    return new EvalException(
+        "scorium::eval::list_size_exceeded",
+        "a list has more than the limit of " + ctx.sandbox.maxListItems() + " items");
+  }
+
+  /** Applies the string and list size limits throughout a host-supplied value. */
+  private static void checkHostValueSize(Value v, EvalContext ctx) {
+    switch (v) {
+      case Value.StringValue(String s) -> checkedString(s, ctx);
+      case Value.ListValue(List<Value> items) -> {
+        checkedList(items, ctx);
+        for (Value item : items) {
+          checkHostValueSize(item, ctx);
+        }
+      }
+      default -> {}
+    }
   }
 
   private static Value evalExpr(Expr expr, EvalContext ctx) {
@@ -611,9 +690,8 @@ public final class Eval {
       case Expr.NilLit ignored -> new Value.NilValue();
       case Expr.StrLitExpr(StrLit lit) ->
           switch (lit) {
-            case StrLit.Quoted(String text) -> new Value.StringValue(text);
-            case StrLit.Bare(List<BarePart> parts) ->
-                new Value.StringValue(evalBareParts(parts, ctx));
+            case StrLit.Quoted(String text) -> checkedString(text, ctx);
+            case StrLit.Bare(List<BarePart> parts) -> checkedString(evalBareParts(parts, ctx), ctx);
           };
       case Expr.ColorLit(String hex) -> Values.parseColor(hex);
       case Expr.DurationLit(double amount, String unitText) -> {
@@ -623,7 +701,12 @@ public final class Eval {
         }
         yield new Value.DurationValue(amount, unit);
       }
-      case Expr.ListLit(List<Expr> items) -> new Value.ListValue(evalExprs(items, ctx));
+      case Expr.ListLit(List<Expr> items) -> {
+        if (items.size() > ctx.sandbox.maxListItems()) {
+          throw listTooLarge(ctx);
+        }
+        yield checkedList(evalExprs(items, ctx), ctx);
+      }
       case Expr.Ident(String name) -> {
         // §1 resolution, all five steps: local/param/loop-var,
         // @-variable, sibling leaf, host value, fallback to a literal
@@ -641,7 +724,7 @@ public final class Eval {
           yield v;
         }
         v = ctx.hostValues.get(name);
-        yield v != null ? v : new Value.StringValue(name);
+        yield v != null ? v : checkedString(name, ctx);
       }
       case Expr.Unary(UnOp op, Expr operand) -> evalUnary(op, evalExpr(operand, ctx));
       case Expr.Binary(BinOp op, Expr left, Expr right) -> evalBinary(op, left, right, ctx);
@@ -659,7 +742,7 @@ public final class Eval {
    */
   private static Value evalMember(Expr base, String field, EvalContext ctx) {
     if (base instanceof Expr.Ident(String name) && !isBound(ctx, name)) {
-      return new Value.StringValue(name + "." + field);
+      return checkedString(name + "." + field, ctx);
     }
     Value baseVal = evalExpr(base, ctx);
     throw new EvalException(
@@ -688,11 +771,12 @@ public final class Eval {
       // map first, falling back to the host registry.
       HostFunction hostFn = ctx.hostFunctions.get(name);
       if (hostFn != null) {
-        return callHost(name, hostFn, evalExprs(argExprs, ctx));
+        return callHost(name, hostFn, evalExprs(argExprs, ctx), ctx);
       }
       throw new EvalException("scorium::eval::unknown_function", "unknown function `" + name + "`");
     }
     List<Value> argValues = evalExprs(argExprs, ctx);
+    countStep(ctx);
     Map<String, Binding> newFrame = new LinkedHashMap<>();
     List<String> params = fn.params();
     for (int i = 0; i < params.size(); i++) {
@@ -727,7 +811,8 @@ public final class Eval {
    * (scorium-spec §6): a thrown exception, and a {@code null} result (or one containing {@code
    * null}), which would otherwise leak into the entry tree and crash a later consumer.
    */
-  private static Value callHost(String name, HostFunction fn, List<Value> args) {
+  private static Value callHost(String name, HostFunction fn, List<Value> args, EvalContext ctx) {
+    countStep(ctx);
     Value result;
     try {
       result = fn.call(args);
@@ -745,6 +830,7 @@ public final class Eval {
           "scorium::eval::type_error",
           "host function `" + name + "` returned " + problem + "; return Value.NilValue for nil");
     }
+    checkHostValueSize(result, ctx);
     return result;
   }
 
@@ -813,6 +899,10 @@ public final class Eval {
             "`$" + name + "` is not defined; define it first with `@" + name + " = value`");
       }
       out.append(Values.displayValue(bound));
+      if (out.length() > ctx.sandbox.maxStringBytes()) {
+        // Every char is at least one UTF-8 byte: fail before a doubling loop exhausts memory.
+        throw stringTooLarge(ctx);
+      }
     }
     return out.toString();
   }

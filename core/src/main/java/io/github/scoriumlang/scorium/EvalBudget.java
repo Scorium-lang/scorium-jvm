@@ -6,5 +6,6 @@ package io.github.scoriumlang.scorium;
  */
 final class EvalBudget {
   int loopIterationsUsed;
+  long stepsUsed;
   int callDepth;
 }

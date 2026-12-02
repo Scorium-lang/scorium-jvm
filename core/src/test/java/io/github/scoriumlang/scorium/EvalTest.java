@@ -688,4 +688,83 @@ class EvalTest {
         assertThrows(EvalException.class, () -> eval("script {\n  local s = \"}\"\n}\n"));
     assertEquals("scorium::eval::script_error", e.code());
   }
+
+  private static EvalOptions limits(int steps, int stringBytes, int listItems) {
+    return EvalOptions.builder()
+        .sandbox(new SandboxOptions(1_000_000, 256, steps, stringBytes, listItems))
+        .build();
+  }
+
+  private static String evalError(String src, EvalOptions options) {
+    return assertThrows(EvalException.class, () -> eval(src, options)).code();
+  }
+
+  @Test
+  void stepBudgetCountsLoopIterationsAndCallsAndAllowsExactlyTheLimit() {
+    String src = "fn f() {\n}\nfor i = 1, 2 do\n    f()\nend\n";
+    assertEquals(List.of(), eval(src, limits(4, 1 << 20, 1000)));
+    assertEquals("scorium::eval::step_budget_exceeded", evalError(src, limits(3, 1 << 20, 1000)));
+    String fib =
+        "fn fib(n) {\n    if n < 2 then\n        return n\n    end\n"
+            + "    return fib(n - 1) + fib(n - 2)\n}\nx = fib(30)\n";
+    assertEquals(
+        "scorium::eval::step_budget_exceeded", evalError(fib, limits(1000, 1 << 20, 1000)));
+  }
+
+  @Test
+  void hostCallsCountAsSteps() {
+    EvalOptions options =
+        EvalOptions.builder()
+            .sandbox(new SandboxOptions(1_000_000, 256, 2, 1 << 20, 1000))
+            .hostFunction("h", args -> new Value.NilValue())
+            .build();
+    assertEquals(2, eval("a = h()\nb = h()\n", options).size());
+    assertEquals(
+        "scorium::eval::step_budget_exceeded",
+        assertThrows(EvalException.class, () -> eval("a = h()\nb = h()\nc = h()\n", options))
+            .code());
+  }
+
+  @Test
+  void stringSizeLimitCountsUtf8BytesOnEveryProducedString() {
+    assertEquals(new Value.StringValue("éé"), leaf(eval("x = \"éé\"\n", limits(100, 4, 10)), "x"));
+    assertEquals(
+        "scorium::eval::string_size_exceeded", evalError("x = \"éé\"\n", limits(100, 3, 10)));
+    String interp = "@a = abcdefghij\n@b = $a$a\nx = $b\n";
+    assertEquals(
+        new Value.StringValue("abcdefghijabcdefghij"),
+        leaf(eval(interp, limits(100, 20, 10)), "x"));
+    assertEquals("scorium::eval::string_size_exceeded", evalError(interp, limits(100, 19, 10)));
+    assertEquals(
+        "scorium::eval::string_size_exceeded", evalError("x = abcd\n", limits(100, 3, 10)));
+    EvalOptions host =
+        EvalOptions.builder()
+            .sandbox(new SandboxOptions(1_000_000, 256, 100, 3, 10))
+            .hostFunction("h", args -> new Value.ListValue(List.of(new Value.StringValue("abcd"))))
+            .build();
+    assertEquals(
+        "scorium::eval::string_size_exceeded",
+        assertThrows(EvalException.class, () -> eval("x = h()\n", host)).code());
+  }
+
+  @Test
+  void listSizeLimitAppliesPerListToLiteralsAndHostResults() {
+    assertEquals(1, eval("x = [[1, 2, 3], [4, 5, 6]]\n", limits(100, 100, 3)).size());
+    assertEquals(
+        "scorium::eval::list_size_exceeded", evalError("x = [1, 2, 3, 4]\n", limits(100, 100, 3)));
+    EvalOptions host =
+        EvalOptions.builder()
+            .sandbox(new SandboxOptions(1_000_000, 256, 100, 100, 1))
+            .hostFunction(
+                "h",
+                args ->
+                    new Value.ListValue(
+                        List.of(
+                            new Value.ListValue(
+                                List.of(new Value.IntValue(1), new Value.IntValue(2))))))
+            .build();
+    assertEquals(
+        "scorium::eval::list_size_exceeded",
+        assertThrows(EvalException.class, () -> eval("x = h()\n", host)).code());
+  }
 }

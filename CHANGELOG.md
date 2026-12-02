@@ -100,6 +100,17 @@ versions.
   overwritten; the leaf is emitted instead. Function parameters and `for`
   loop variables are still never reassigned.
 
+### Added
+
+- Whole-evaluation limits from scorium-spec §3 and §6 in `SandboxOptions`:
+  `maxEvalSteps` (default 10,000,000 loop iterations plus Scorium and host
+  function calls; `scorium::eval::step_budget_exceeded`), `maxStringBytes`
+  (default 16 MiB of UTF-8 for every string produced, host results included;
+  `scorium::eval::string_size_exceeded`) and `maxListItems` (default
+  1,000,000 items per list, nested lists counted separately;
+  `scorium::eval::list_size_exceeded`). The two-argument constructor keeps
+  the new limits at their defaults.
+
 ## [0.1.0] - 2026-09-01
 
 ### Added

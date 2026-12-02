@@ -70,6 +70,9 @@ final class EvalContext {
    */
   String includeRoot;
 
+  /** Every sandbox limit (step, string and list sizes included). Shared, never swapped. */
+  SandboxOptions sandbox;
+
   final int maxLoopIterations;
   final int maxFunctionCallDepth;
   final EvalBudget budget;
@@ -127,6 +130,7 @@ final class EvalContext {
         other.budget);
     this.nodeBoundary = other.nodeBoundary;
     this.includeRoot = other.includeRoot;
+    this.sandbox = other.sandbox;
   }
 
   Map<String, Binding> currentFrame() {
