@@ -171,6 +171,23 @@ class MainTest {
   }
 
   @Test
+  void jsonKeyOrderIsDeterministic(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("config.scor");
+    Files.writeString(file, "a = 1\nb = nil\nc = [true, 1.5]\n");
+    Result r = run("eval", file.toString(), "--json");
+    assertEquals(0, r.exit());
+    assertTrue(
+        r.out().contains("{\n        \"type\": \"int\",\n        \"value\": \"1\"\n      }"),
+        r.out());
+    assertTrue(r.out().contains("{\n        \"type\": \"nil\"\n      }"), r.out());
+    Path missing = dir.resolve("missing.scor");
+    Result io = run("check", missing.toString(), "--json");
+    assertTrue(
+        io.out().contains("\"end\": {\n          \"line\": 0,\n          \"character\": 0"),
+        io.out());
+  }
+
+  @Test
   void outputIsUtf8WhateverThePlatformEncoding(@TempDir Path dir)
       throws IOException, InterruptedException {
     Path file = dir.resolve("config.scor");

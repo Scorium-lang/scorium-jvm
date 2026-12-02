@@ -224,7 +224,10 @@ public final class Main {
     zero.put("character", 0);
     Map<String, Object> range = new LinkedHashMap<>();
     range.put("start", zero);
-    range.put("end", Map.of("line", 0, "character", 0));
+    Map<String, Object> zeroEnd = new LinkedHashMap<>();
+    zeroEnd.put("line", 0);
+    zeroEnd.put("character", 0);
+    range.put("end", zeroEnd);
     return range;
   }
 
@@ -451,22 +454,38 @@ public final class Main {
   }
 
   private static Map<String, Object> valueToJson(Value value) {
+    Object payload =
+        switch (value) {
+          case Value.IntValue(long n) -> Long.toString(n);
+          case Value.FloatValue(double f) -> Values.formatFloatTagged(f);
+          case Value.BoolValue(boolean b) -> b;
+          case Value.NilValue ignored -> null;
+          case Value.StringValue(String s) -> s;
+          case Value.ColorValue color -> Values.colorToHex8(color);
+          case Value.DurationValue duration -> Values.durationToString(duration);
+          case Value.ListValue(List<Value> items) ->
+              items.stream().map(Main::valueToJson).map(Object.class::cast).toList();
+        };
+    // Insertion-ordered so `type` always precedes `value`; Map.of iterates in an unspecified,
+    // run-dependent order.
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("type", typeTag(value));
+    if (!(value instanceof Value.NilValue)) {
+      m.put("value", payload);
+    }
+    return m;
+  }
+
+  private static String typeTag(Value value) {
     return switch (value) {
-      case Value.IntValue(long n) -> Map.of("type", "int", "value", Long.toString(n));
-      case Value.FloatValue(double f) ->
-          Map.of("type", "float", "value", Values.formatFloatTagged(f));
-      case Value.BoolValue(boolean b) -> Map.of("type", "bool", "value", b);
-      case Value.NilValue ignored -> Map.of("type", "nil");
-      case Value.StringValue(String s) -> Map.of("type", "string", "value", s);
-      case Value.ColorValue color -> Map.of("type", "color", "value", Values.colorToHex8(color));
-      case Value.DurationValue duration ->
-          Map.of("type", "duration", "value", Values.durationToString(duration));
-      case Value.ListValue(List<Value> items) ->
-          Map.of(
-              "type",
-              "list",
-              "value",
-              items.stream().map(Main::valueToJson).map(Object.class::cast).toList());
+      case Value.IntValue ignored -> "int";
+      case Value.FloatValue ignored -> "float";
+      case Value.BoolValue ignored -> "bool";
+      case Value.NilValue ignored -> "nil";
+      case Value.StringValue ignored -> "string";
+      case Value.ColorValue ignored -> "color";
+      case Value.DurationValue ignored -> "duration";
+      case Value.ListValue ignored -> "list";
     };
   }
 }

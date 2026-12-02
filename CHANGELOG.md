@@ -61,6 +61,9 @@ versions.
 - The `scorium` CLI always writes UTF-8 to stdout and stderr, whatever the
   platform locale; non-ASCII text in JSON output and diagnostics was mangled
   on non-UTF-8 systems.
+- `--json` output has a fixed key order (`type` before `value`, `line`
+  before `character`); some objects were built with `Map.of`, whose
+  iteration order can change between runs.
 
 ### Changed
 
