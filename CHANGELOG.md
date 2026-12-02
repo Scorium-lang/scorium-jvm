@@ -41,6 +41,20 @@ versions.
   before a closing `}`, `elseif`, `else` or `end` instead of deleting them.
   They are recorded in the new `Trivia.closing()`.
 
+### Changed
+
+- A word that starts with a digit but is not exactly a number or a duration
+  is now a bare string, as in scorium-rs: `1920x1080`, `10.0.0.1`,
+  `2024-01-15` (previously evaluated as `2024 - 1 - 15`), `3270Medium`,
+  `1st`, `1.5e3`. An unspaced `1-2` or `1+2` is the bare string `"1-2"`;
+  write `1 - 2` for arithmetic. Other squeezed operators (`1*2`, `1==2`) are
+  still `scorium::lex::squeezed_operator`.
+- `.5` is `Float(0.5)` and `.5s` a half-second duration (scorium-spec §1).
+- An integer literal above `9223372036854775807` is the new error
+  `scorium::lex::integer_out_of_range` instead of being silently clamped.
+  This includes `-9223372036854775808` (the minus is unary); write
+  `-9223372036854775807 - 1`.
+
 ## [0.1.0] - 2026-09-01
 
 ### Added

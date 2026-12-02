@@ -174,4 +174,9 @@ class FormatterTest {
     assertEquals("d = 10000000000000000000ms\n", format("d = 10000000000000000000ms\n"));
     assertEquals("c = #ABCDEF\n", format("c = #abcdef\n"));
   }
+
+  @Test
+  void leadingDotNumbersFormatWithALeadingZero() {
+    assertEquals("x = 0.5\nd = 0.5s\n", format("x = .5\nd = .5s\n"));
+  }
 }

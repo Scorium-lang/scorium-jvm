@@ -432,4 +432,21 @@ class EvalTest {
         assertThrows(NullPointerException.class, () -> Parser.parse(null, ParseOptions.DEFAULT));
     assertTrue(src.getMessage().contains("must not be null"));
   }
+
+  @Test
+  void digitLedBareWordsEvaluateToTheirText() {
+    List<Entry> entries =
+        eval("res = 1920x1080\nip = 10.0.0.1\nday = 2024-01-15\nd = 1-2\nsum = 1 - 2\n");
+    assertEquals(new Value.StringValue("1920x1080"), leaf(entries, "res"));
+    assertEquals(new Value.StringValue("10.0.0.1"), leaf(entries, "ip"));
+    assertEquals(new Value.StringValue("2024-01-15"), leaf(entries, "day"));
+    assertEquals(new Value.StringValue("1-2"), leaf(entries, "d"));
+    assertEquals(new Value.IntValue(-1), leaf(entries, "sum"));
+  }
+
+  @Test
+  void smallestIntIsWrittenAsAnExpression() {
+    assertEquals(
+        new Value.IntValue(Long.MIN_VALUE), leaf(eval("x = -9223372036854775807 - 1\n"), "x"));
+  }
 }

@@ -266,6 +266,9 @@ public final class Lexer {
       pos++;
       return emit(Token.simple(TokenKind.COMMA, ",", start));
     }
+    if (ch == '.' && expectValue && isDigit(at(start + 1))) {
+      return lexDigitWord(start); // `.5`, `.5s` (scorium-spec §1, Words)
+    }
     if (ch == '.') {
       pos++;
       return emit(Token.simple(TokenKind.DOT, ".", start));
@@ -280,8 +283,8 @@ public final class Lexer {
     if (ch == '#' && expectValue) {
       return lexColor(start);
     }
-    if (isDigit(ch) || (ch == '.' && isDigit(at(start + 1)))) {
-      return lexNumber(start);
+    if (isDigit(ch)) {
+      return lexDigitWord(start);
     }
     if (expectValue && (isIdentStart(ch) || (ch == '$' && isIdentStart(at(start + 1))))) {
       return lexValueBareRun(start);
@@ -447,49 +450,81 @@ public final class Lexer {
         Token.color(src.substring(start, pos), start, hex.toUpperCase(java.util.Locale.ROOT)));
   }
 
-  private Token lexNumber(int start) {
-    while (pos < src.length() && isDigit(src.charAt(pos))) {
-      pos++;
-    }
-    boolean isFloat = false;
-    if (at(pos) == '.' && isDigit(at(pos + 1))) {
-      isFloat = true;
-      pos++;
-      while (pos < src.length() && isDigit(src.charAt(pos))) {
+  /**
+   * Lexes a word that starts with a digit (or with {@code .} then a digit, in value position) and
+   * classifies it per scorium-spec §1 "Words": exactly an int, a float, or a number directly
+   * followed by a duration unit; anything else ({@code 1920x1080}, {@code 10.0.0.1}, {@code
+   * 2024-01-15}, {@code 1.5e3}, {@code 1+2}) is a bare word, lexed as an identifier-like token that
+   * evaluates to its own text. An unspaced {@code +}/{@code -} followed by another word character
+   * stays inside the word, as in letter-led bare runs; any other operator ends the word, and {@link
+   * #pushOperator} then rejects it if it is squeezed ({@code 1*2}).
+   */
+  private Token lexDigitWord(int start) {
+    pos = start;
+    while (pos < src.length()) {
+      char c = src.charAt(pos);
+      if (isDigitWordChar(c)) {
         pos++;
+        continue;
+      }
+      if ((c == '+' || c == '-') && isDigitWordChar(at(pos + 1)) && pos + 1 < src.length()) {
+        pos++;
+        continue;
+      }
+      break;
+    }
+    String text = src.substring(start, pos);
+
+    if (isAllDigits(text)) {
+      try {
+        return emit(Token.intLit(text, start, Long.parseLong(text)));
+      } catch (NumberFormatException e) {
+        throw fail(
+            "scorium::lex::integer_out_of_range",
+            "integer literal "
+                + text
+                + " is outside the 64-bit signed range (largest is 9223372036854775807)",
+            start,
+            pos);
       }
     }
-    String numText = src.substring(start, pos);
-
+    if (isPlainFloat(text)) {
+      return emit(Token.floatLit(text, start, Double.parseDouble(text)));
+    }
     for (String unit : DURATION_UNITS) {
-      int after = pos + unit.length();
-      if (after <= src.length() && src.startsWith(unit, pos) && !isIdentContinue(at(after))) {
-        pos = after;
-        double amount = Double.parseDouble(numText);
-        return emit(Token.duration(src.substring(start, pos), start, amount, unit));
+      if (text.endsWith(unit)) {
+        String num = text.substring(0, text.length() - unit.length());
+        if (isAllDigits(num) || isPlainFloat(num)) {
+          return emit(Token.duration(text, start, Double.parseDouble(num), unit));
+        }
       }
     }
-
-    if (isFloat) {
-      double f = Double.parseDouble(numText);
-      return emit(Token.floatLit(src.substring(start, pos), start, f));
-    }
-    long n = parseIntClamped(numText);
-    return emit(Token.intLit(src.substring(start, pos), start, n));
+    return emit(Token.simple(TokenKind.IDENT, text, start));
   }
 
-  /**
-   * Parses a decimal integer literal, clamping to {@link Long#MAX_VALUE}/ {@link Long#MIN_VALUE} on
-   * overflow rather than throwing -- matches scorium-go's {@code strconv.ParseInt}, which returns
-   * the clamped value (and a discarded error) on overflow. No fixture exercises an out-of-i64-range
-   * literal; this keeps behavior defined rather than crashing on one.
-   */
-  private static long parseIntClamped(String numText) {
-    try {
-      return Long.parseLong(numText);
-    } catch (NumberFormatException e) {
-      return numText.startsWith("-") ? Long.MIN_VALUE : Long.MAX_VALUE;
+  private static boolean isDigitWordChar(char c) {
+    return isIdentStart(c) || isDigit(c) || c == '.';
+  }
+
+  private static boolean isAllDigits(String s) {
+    if (s.isEmpty()) {
+      return false;
     }
+    for (int k = 0; k < s.length(); k++) {
+      if (!isDigit(s.charAt(k))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** {@code digit* '.' digit+}: {@code 1.5} and {@code .5}, but not {@code 5.} or {@code 1.2.3}. */
+  private static boolean isPlainFloat(String s) {
+    int dot = s.indexOf('.');
+    if (dot < 0 || dot == s.length() - 1) {
+      return false;
+    }
+    return (dot == 0 || isAllDigits(s.substring(0, dot))) && isAllDigits(s.substring(dot + 1));
   }
 
   /**

@@ -122,4 +122,80 @@ class LexerTest {
     // Embeddable unspaced inside a bare word/number context -- must not throw.
     assertEquals(TokenKind.IDENT, lex("x = a-1\n").get(2).kind());
   }
+
+  @Test
+  void digitLedWordsThatAreNotNumbersAreBareWords() {
+    for (String word :
+        List.of(
+            "1920x1080",
+            "10.0.0.1",
+            "2024-01-15",
+            "3270Medium",
+            "1st",
+            "1h",
+            "1.5e3",
+            "1e5",
+            "5.",
+            "5.s",
+            "1.2.3s",
+            "1+2",
+            "1-2")) {
+      List<Token> tokens = lex("x = " + word + "\n");
+      assertEquals(TokenKind.IDENT, tokens.get(2).kind(), word);
+      assertEquals(word, tokens.get(2).text(), word);
+      assertEquals(TokenKind.NEWLINE, tokens.get(3).kind(), word);
+    }
+  }
+
+  @Test
+  void spacedArithmeticStillLexesAsOperators() {
+    for (String src : List.of("x = 1 - 2\n", "x = 1 -2\n", "x = 1- 2\n")) {
+      List<Token> tokens = lex(src);
+      assertEquals(TokenKind.INT, tokens.get(2).kind(), src);
+      assertEquals(TokenKind.MINUS, tokens.get(3).kind(), src);
+      assertEquals(TokenKind.INT, tokens.get(4).kind(), src);
+    }
+  }
+
+  @Test
+  void squeezedNonAdditiveOperatorsAfterADigitWordAreErrors() {
+    for (String src : List.of("x = 1*2", "x = 1<2", "x = 1==2", "x = 1~=2", "x = 1920x1080/2")) {
+      LexException e = assertThrows(LexException.class, () -> lex(src), src);
+      assertEquals("scorium::lex::squeezed_operator", e.code(), src);
+    }
+  }
+
+  @Test
+  void leadingDotNumbersAreFloatsAndDurations() {
+    Token f = lex("x = .5\n").get(2);
+    assertEquals(TokenKind.FLOAT, f.kind());
+    assertEquals(0.5, f.floatValue());
+    Token d = lex("x = .5s\n").get(2);
+    assertEquals(TokenKind.DURATION, d.kind());
+    assertEquals(0.5, d.durationAmount());
+    assertEquals("s", d.durationUnit());
+    assertEquals(TokenKind.FLOAT, lex("x = [.25, -.5]\n").get(3).kind());
+  }
+
+  @Test
+  void hugeDurationAmountsAreNotRangeChecked() {
+    Token d = lex("x = 10000000000000000000ms\n").get(2);
+    assertEquals(TokenKind.DURATION, d.kind());
+    assertEquals(1e19, d.durationAmount());
+  }
+
+  @Test
+  void integerLiteralOutsideI64IsAnErrorNotClamped() {
+    for (String src :
+        List.of(
+            "x = 9223372036854775808",
+            "x = -9223372036854775808",
+            "x = 99999999999999999999",
+            "n 99999999999999999999 {\n}",
+            "x = [1, 99999999999999999999]")) {
+      LexException e = assertThrows(LexException.class, () -> lex(src), src);
+      assertEquals("scorium::lex::integer_out_of_range", e.code(), src);
+    }
+    assertEquals(Long.MAX_VALUE, lex("x = 9223372036854775807\n").get(2).intValue());
+  }
 }
