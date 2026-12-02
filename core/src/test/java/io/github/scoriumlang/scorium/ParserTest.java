@@ -201,4 +201,62 @@ class ParserTest {
   private static String parseError(String src) {
     return assertThrows(ScoriumException.class, () -> parse(src)).code();
   }
+
+  @Test
+  void binaryOperandsCountTowardTheNestingLimit() {
+    ParseOptions two = new ParseOptions("t.scor", 2);
+    assertEquals(1, Parser.parse("x = 1 + 2 + 3\n", two).items().size());
+    assertEquals(
+        "scorium::parse::nesting_too_deep",
+        assertThrows(ParseException.class, () -> Parser.parse("x = 1 + 2 + 3 + 4\n", two)).code());
+    assertEquals(
+        "scorium::parse::nesting_too_deep",
+        assertThrows(ParseException.class, () -> Parser.parse("x = ((1)) + 2\n", two)).code());
+    String longSum = "x = 1" + " + 1".repeat(100_000) + "\n";
+    assertEquals("scorium::parse::nesting_too_deep", parseError(longSum));
+  }
+
+  @Test
+  void bodiesCountButConditionsDoNot() {
+    ParseOptions two = new ParseOptions("t.scor", 2);
+    assertEquals(1, Parser.parse("if (1) then\n    x = (1)\nend\n", two).items().size());
+    assertEquals(
+        "scorium::parse::nesting_too_deep",
+        assertThrows(
+                ParseException.class,
+                () -> Parser.parse("n {\n    if true then\n        x = (1)\n    end\n}\n", two))
+            .code());
+    ParseOptions five = new ParseOptions("t.scor", 5);
+    assertEquals(
+        "scorium::parse::nesting_too_deep",
+        assertThrows(
+                ParseException.class,
+                () ->
+                    Parser.parse(
+                        "n {\n    if true then\n        x = [(- (1))]\n    end\n}\n", five))
+            .code());
+  }
+
+  @Test
+  void stackExhaustionWhileParsingIsADiagnostic() throws InterruptedException {
+    String src = "a = " + "(".repeat(20_000) + "1" + ")".repeat(20_000) + "\n";
+    ParseOptions huge = new ParseOptions("t.scor", 1_000_000);
+    Object[] outcome = new Object[1];
+    Thread small =
+        new Thread(
+            null,
+            () -> {
+              try {
+                outcome[0] = Parser.parse(src, huge);
+              } catch (Throwable t) {
+                outcome[0] = t;
+              }
+            },
+            "small-stack",
+            128 * 1024);
+    small.start();
+    small.join();
+    ParseException e = assertInstanceOf(ParseException.class, outcome[0]);
+    assertEquals("scorium::parse::nesting_too_deep", e.code());
+  }
 }

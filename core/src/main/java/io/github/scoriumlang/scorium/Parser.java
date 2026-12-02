@@ -84,7 +84,16 @@ public final class Parser {
     List<Token> tokens = new Lexer(src, name).tokenize();
     int maxDepth =
         options == null ? ParseOptions.DEFAULT_MAX_NESTING_DEPTH : options.maxNestingDepth();
-    return new Parser(tokens, source, maxDepth).parseDocument();
+    Parser parser = new Parser(tokens, source, maxDepth);
+    try {
+      return parser.parseDocument();
+    } catch (StackOverflowError e) {
+      // A large configured limit on a small thread stack: still a diagnostic, never a crash.
+      throw parser.fail(
+          "scorium::parse::nesting_too_deep",
+          "nesting is too deep for the available stack (limit " + maxDepth + " levels)",
+          parser.tokens.get(Math.min(parser.i, parser.tokens.size() - 1)));
+    }
   }
 
   private final List<Token> tokens;
@@ -92,6 +101,9 @@ public final class Parser {
   private final int maxDepth;
   private int i;
   private int depth;
+  // Nesting levels the expression most recently returned by a parse method opens below its own
+  // root (0 for an atom). See binaryHeight().
+  private int lastHeight;
   // > 0 while inside an expression / inside `(...)`, `[...]` or call arguments; see peek().
   private int exprDepth;
   private int groupDepth;
@@ -122,6 +134,23 @@ public final class Parser {
 
   private void leave() {
     depth--;
+  }
+
+  /**
+   * The height of a binary expression whose operands have heights {@code left} and {@code right}.
+   * Binary operands count toward the nesting limit (scorium-spec §6: {@code 1 + 2 + 3} is two
+   * levels). A loop-built operator chain never recurses, so the levels it adds are checked here,
+   * against the depth at which the expression sits, instead of in {@link #enter}.
+   */
+  private int binaryHeight(int left, int right, Token op) {
+    int height = 1 + Math.max(left, right);
+    if (depth + height > maxDepth) {
+      throw fail(
+          "scorium::parse::nesting_too_deep",
+          "nesting is deeper than the limit of " + maxDepth + " levels",
+          op);
+    }
+    return height;
   }
 
   private ParseException fail(String code, String message, Token tok) {
@@ -222,7 +251,9 @@ public final class Parser {
    * ({@link Trivia#closing()}), in body order.
    */
   private List<Item> parseBodyUntil(Set<TokenKind> stops) {
+    enter(tokens.get(Math.max(0, i - 1))); // every body opens one nesting level (scorium-spec §6)
     ParsedBody body = parseItemsAndTrailing(stops);
+    leave();
     closing.add(body.trailing());
     return body.items();
   }
@@ -396,15 +427,14 @@ public final class Parser {
         && next.kind() != TokenKind.EOF) {
       header = parseHeader();
     }
-    enter(expect(TokenKind.LBRACE));
+    expect(TokenKind.LBRACE);
     List<Item> body = parseBodyUntil(EnumSet.of(TokenKind.RBRACE));
     expect(TokenKind.RBRACE);
-    leave();
     return new ItemKind.NodeDecl(nameTok.text(), header, body);
   }
 
   private ItemKind parseIf() {
-    enter(expect(TokenKind.IF));
+    expect(TokenKind.IF);
     Expr cond = parseExpr();
     expect(TokenKind.THEN);
     List<Item> thenBody =
@@ -425,12 +455,11 @@ public final class Parser {
       elseBody = parseBodyUntil(EnumSet.of(TokenKind.END));
     }
     expect(TokenKind.END);
-    leave();
     return new ItemKind.IfStmt(cond, thenBody, elifs, elseBody, hasElse);
   }
 
   private ItemKind parseFor() {
-    enter(expect(TokenKind.FOR));
+    expect(TokenKind.FOR);
     Token varTok = expectName("a loop variable");
     expect(TokenKind.EQ);
     Expr start = parseExpr();
@@ -444,17 +473,15 @@ public final class Parser {
     expect(TokenKind.DO);
     List<Item> body = parseBodyUntil(EnumSet.of(TokenKind.END));
     expect(TokenKind.END);
-    leave();
     return new ItemKind.ForStmt(varTok.text(), start, stop, step, body);
   }
 
   private ItemKind parseWhile() {
-    enter(expect(TokenKind.WHILE));
+    expect(TokenKind.WHILE);
     Expr cond = parseExpr();
     expect(TokenKind.DO);
     List<Item> body = parseBodyUntil(EnumSet.of(TokenKind.END));
     expect(TokenKind.END);
-    leave();
     return new ItemKind.WhileStmt(cond, body);
   }
 
@@ -471,10 +498,9 @@ public final class Parser {
       }
     }
     expect(TokenKind.RPAREN);
-    enter(expect(TokenKind.LBRACE));
+    expect(TokenKind.LBRACE);
     List<Item> body = parseBodyUntil(EnumSet.of(TokenKind.RBRACE));
     expect(TokenKind.RBRACE);
-    leave();
     return new ItemKind.FnDef(nameTok.text(), params, body);
   }
 
@@ -483,16 +509,20 @@ public final class Parser {
     enter(expect(TokenKind.LPAREN));
     groupDepth++;
     List<Expr> args = new ArrayList<>();
+    int argHeight = 0;
     if (peek().kind() != TokenKind.RPAREN) {
       args.add(parseExpr());
+      argHeight = lastHeight;
       while (peek().kind() == TokenKind.COMMA) {
         advance();
         args.add(parseExpr());
+        argHeight = Math.max(argHeight, lastHeight);
       }
     }
     groupDepth--;
     expect(TokenKind.RPAREN);
     leave();
+    lastHeight = 1 + argHeight;
     return new Expr.Call(callee, args);
   }
 
@@ -517,30 +547,37 @@ public final class Parser {
 
   private Expr parseOr() {
     Expr left = parseAnd();
+    int height = lastHeight;
     while (peek().kind() == TokenKind.OR) {
       Token opTok = advance();
       rejectDollarBare(left, opTok);
       Expr right = parseAnd();
       rejectDollarBare(right, opTok);
       left = new Expr.Binary(BinOp.OR, left, right);
+      height = binaryHeight(height, lastHeight, opTok);
     }
+    lastHeight = height;
     return left;
   }
 
   private Expr parseAnd() {
     Expr left = parseCmp();
+    int height = lastHeight;
     while (peek().kind() == TokenKind.AND) {
       Token opTok = advance();
       rejectDollarBare(left, opTok);
       Expr right = parseCmp();
       rejectDollarBare(right, opTok);
       left = new Expr.Binary(BinOp.AND, left, right);
+      height = binaryHeight(height, lastHeight, opTok);
     }
+    lastHeight = height;
     return left;
   }
 
   private Expr parseCmp() {
     Expr left = parseAdd();
+    int height = lastHeight;
     BinOp op = CMP_OPS.get(peek().kind());
     if (op != null) {
       Token opTok = advance();
@@ -548,12 +585,15 @@ public final class Parser {
       Expr right = parseAdd();
       rejectDollarBare(right, opTok);
       left = new Expr.Binary(op, left, right);
+      height = binaryHeight(height, lastHeight, opTok);
     }
+    lastHeight = height;
     return left;
   }
 
   private Expr parseAdd() {
     Expr left = parseMul();
+    int height = lastHeight;
     while (true) {
       BinOp op = ADD_OPS.get(peek().kind());
       if (op == null) {
@@ -564,12 +604,15 @@ public final class Parser {
       Expr right = parseMul();
       rejectDollarBare(right, opTok);
       left = new Expr.Binary(op, left, right);
+      height = binaryHeight(height, lastHeight, opTok);
     }
+    lastHeight = height;
     return left;
   }
 
   private Expr parseMul() {
     Expr left = parseUnary();
+    int height = lastHeight;
     while (true) {
       BinOp op = MUL_OPS.get(peek().kind());
       if (op == null) {
@@ -580,7 +623,9 @@ public final class Parser {
       Expr right = parseUnary();
       rejectDollarBare(right, opTok);
       left = new Expr.Binary(op, left, right);
+      height = binaryHeight(height, lastHeight, opTok);
     }
+    lastHeight = height;
     return left;
   }
 
@@ -590,6 +635,7 @@ public final class Parser {
       enter(opTok);
       Expr operand = parseUnary();
       leave();
+      lastHeight++;
       rejectDollarBare(operand, opTok);
       return new Expr.Unary(opTok.kind() == TokenKind.MINUS ? UnOp.NEG : UnOp.NOT, operand);
     }
@@ -599,6 +645,7 @@ public final class Parser {
   /** {@code primary { call_suffix | member_suffix }} -- a postfix chain on top of one atom. */
   private Expr parsePrimary() {
     Expr expr = parseAtom();
+    int height = lastHeight;
     while (true) {
       if (peek().kind() == TokenKind.DOT) {
         advance();
@@ -608,15 +655,18 @@ public final class Parser {
       }
       if (peek().kind() == TokenKind.LPAREN) {
         expr = parseCallArgs(expr);
+        height = Math.max(height, lastHeight);
         continue;
       }
       break;
     }
+    lastHeight = height;
     return expr;
   }
 
   private Expr parseAtom() {
     Token tok = peek();
+    lastHeight = 0; // atoms; the grouping cases below overwrite it
     return switch (tok.kind()) {
       case INT -> {
         advance();
@@ -662,6 +712,7 @@ public final class Parser {
         groupDepth--;
         expect(TokenKind.RPAREN);
         leave();
+        lastHeight++;
         yield inner;
       }
       case AT -> {
@@ -685,16 +736,20 @@ public final class Parser {
     enter(expect(TokenKind.LBRACKET));
     groupDepth++;
     List<Expr> items = new ArrayList<>();
+    int itemHeight = 0;
     if (peek().kind() != TokenKind.RBRACKET) {
       items.add(parseExpr());
+      itemHeight = lastHeight;
       while (peek().kind() == TokenKind.COMMA) {
         advance();
         items.add(parseExpr());
+        itemHeight = Math.max(itemHeight, lastHeight);
       }
     }
     groupDepth--;
     expect(TokenKind.RBRACKET);
     leave();
+    lastHeight = 1 + itemHeight;
     return new Expr.ListLit(items);
   }
 
