@@ -110,6 +110,20 @@ class FormatterTest {
   }
 
   @Test
+  void nestedUnaryOperandsKeepParentheses() {
+    assertEquals("a = -(-1)\nb = not (not true)\n", format("a = -(-1)\nb = not (not true)\n"));
+    assertEquals("x = -(-y)\n", format("x = - -y\n"));
+    assertEquals("x = not (not y)\n", format("x = not not y\n"));
+  }
+
+  @Test
+  void comparisonOperandsKeepParenthesesOnBothSides() {
+    String src = "x = (1 == 1) == true\ny = 1 == (1 == true)\n";
+    assertEquals(src, format(src));
+    assertEquals("z = (a < b) == (c < d)\n", format("z = (a < b) == (c < d)\n"));
+  }
+
+  @Test
   void commentsInsideExpressionsAreDropped() {
     assertEquals("x = 1 + 2\ny = [1, 2]\n", format("x = 1 + --[[ c ]] 2\ny = [1, -- c\n2]\n"));
     assertEquals("x = 1 # ffffff\n", format("x = 1 #ffffff\n"));

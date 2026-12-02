@@ -263,11 +263,15 @@ public final class Format {
         case Expr.Ident(String name) -> out.append(name);
         case Expr.Unary(UnOp op, Expr operand) -> {
           out.append(op == UnOp.NEG ? "-" : "not ");
-          printExprPrec(operand, PREC_UNARY);
+          // A unary operand that is itself unary is parenthesized: `-(-1)`, `not (not x)`.
+          // Without parens `- -1` would print as `--1`, a comment.
+          printExprPrec(operand, PREC_UNARY + 1);
         }
         case Expr.Binary(BinOp op, Expr left, Expr right) -> {
           int opPrec = BIN_OP_PRECEDENCE.get(op);
-          printExprPrec(left, opPrec);
+          // Comparisons are non-associative (scorium-spec §1), so a comparison operand on either
+          // side keeps its parentheses: `(1 == 1) == true`.
+          printExprPrec(left, opPrec == PREC_COMPARE ? opPrec + 1 : opPrec);
           out.append(" ").append(BIN_OP_SYMBOL.get(op)).append(" ");
           // Left-associative: the right operand needs strictly higher
           // precedence to preserve an explicitly grouped right-associated

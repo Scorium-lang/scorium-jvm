@@ -32,6 +32,10 @@ versions.
 - Comments inside an expression or a list (`x = 1 + --[[ c ]] 2`, `[1, -- c`
   then a newline) are accepted and dropped by `fmt` instead of failing to
   parse.
+- `fmt` keeps the parentheses of a unary operand that is itself unary
+  (`-(-1)`, `not (not x)`; `- -y` used to print as `--y`, a comment) and of
+  a comparison used as either operand of another comparison (`(1 == 1) ==
+  true`).
 
 ## [0.1.0] - 2026-09-01
 
