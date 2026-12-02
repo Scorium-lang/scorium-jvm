@@ -36,6 +36,10 @@ versions.
   (`-(-1)`, `not (not x)`; `- -y` used to print as `--y`, a comment) and of
   a comparison used as either operand of another comparison (`(1 == 1) ==
   true`).
+- `fmt` drops a blank line directly after `{` or at the start of the file
+  (so `"\n\nx = 1"` formats idempotently) and keeps comments that sit right
+  before a closing `}`, `elseif`, `else` or `end` instead of deleting them.
+  They are recorded in the new `Trivia.closing()`.
 
 ## [0.1.0] - 2026-09-01
 

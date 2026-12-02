@@ -129,4 +129,40 @@ class FormatterTest {
     assertEquals("x = 1 # ffffff\n", format("x = 1 #ffffff\n"));
     assertEquals("f(1, 2)\n", format("f(--[[ a ]] 1, 2 --[[ b ]])\n"));
   }
+
+  @Test
+  void blankLineRightAfterAnOpeningBraceIsDropped() {
+    assertEquals("n {\n    x = 1\n}\n", format("n {\n\n    x = 1\n}\n"));
+    assertEquals("x = 1\n", format("\n\nx = 1"));
+    assertEquals("# c\nx = 1\n", format("\n\n# c\nx = 1"));
+  }
+
+  @Test
+  void commentsBeforeAClosingBraceOrEndAreKept() {
+    String node = "n {\n    x = 1\n    # closing\n}\n";
+    assertEquals(node, format(node));
+    String empty = "n {\n    # only a comment\n}\n";
+    assertEquals(empty, format(empty));
+    String ifs =
+        "if a then\n    x = 1\n    # then\nelseif b then\n    # elseif\nelse\n    y = 2\n"
+            + "    # else\nend\n";
+    assertEquals(ifs, format(ifs));
+    String loops =
+        "for i = 1, 2 do\n    # for\nend\nwhile false do\n    # while\nend\n"
+            + "fn f() {\n    return 1\n    # fn\n}\n";
+    assertEquals(loops, format(loops));
+  }
+
+  @Test
+  void formattingIsIdempotentForTheReviewedCases() {
+    for (String src :
+        java.util.List.of(
+            "\n\nx = 1",
+            "n {\n\n    x = 1\n    # c\n}\n",
+            "a = - -1\n",
+            "x = 0.0000001\ny = 100000000000000000000000.0\nd = 10000000000000000000ms\n")) {
+      String once = format(src);
+      assertEquals(once, format(once), src);
+    }
+  }
 }

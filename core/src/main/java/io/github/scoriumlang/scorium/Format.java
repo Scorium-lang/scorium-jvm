@@ -85,15 +85,21 @@ public final class Format {
       out.append(" ".repeat(depth * opts.indentWidth()));
     }
 
+    /**
+     * Prints a body's items. A blank line is never printed before the first item, so a blank line
+     * right after {@code {} (or at the start of the file) is dropped and formatting is idempotent.
+     */
     void printItems(List<Item> items, int depth) {
+      boolean first = true;
       for (Item item : items) {
         Trivia trivia = item.trivia();
-        if (trivia.blankLineBefore()) {
+        if (trivia.blankLineBefore() && !first) {
           out.append("\n");
         }
+        first = false;
         printComments(trivia.leading(), depth);
         indent(depth);
-        printItemKind(item, depth);
+        printItemKind(item, trivia, depth);
         if (trivia.trailing() != null) {
           out.append(" ").append(renderComment(trivia.trailing()));
         }
@@ -109,7 +115,13 @@ public final class Format {
       }
     }
 
-    void printItemKind(Item item, int depth) {
+    /** Prints body {@code index} of an item: its items, then the comments that closed it. */
+    void printBody(List<Item> body, Trivia trivia, int index, int depth) {
+      printItems(body, depth + 1);
+      printComments(trivia.closing(index), depth + 1);
+    }
+
+    void printItemKind(Item item, Trivia trivia, int depth) {
       switch (item.kind()) {
         case ItemKind.LeafDecl(String key, Expr value) -> {
           out.append(key).append(" = ");
@@ -122,7 +134,7 @@ public final class Format {
             printHeader(header);
           }
           out.append(" {\n");
-          printItems(body, depth + 1);
+          printBody(body, trivia, 0, depth);
           indent(depth);
           out.append("}");
         }
@@ -143,18 +155,19 @@ public final class Format {
           out.append("if ");
           printExprPrec(cond, 0);
           out.append(" then\n");
-          printItems(thenBody, depth + 1);
+          printBody(thenBody, trivia, 0, depth);
+          int bodyIndex = 1;
           for (IfBranch elif : elifs) {
             indent(depth);
             out.append("elseif ");
             printExprPrec(elif.cond(), 0);
             out.append(" then\n");
-            printItems(elif.body(), depth + 1);
+            printBody(elif.body(), trivia, bodyIndex++, depth);
           }
           if (hasElse) {
             indent(depth);
             out.append("else\n");
-            printItems(elseBody, depth + 1);
+            printBody(elseBody, trivia, bodyIndex, depth);
           }
           indent(depth);
           out.append("end");
@@ -174,7 +187,7 @@ public final class Format {
             printExprPrec(step, 0);
           }
           out.append(" do\n");
-          printItems(body, depth + 1);
+          printBody(body, trivia, 0, depth);
           indent(depth);
           out.append("end");
         }
@@ -182,7 +195,7 @@ public final class Format {
           out.append("while ");
           printExprPrec(cond, 0);
           out.append(" do\n");
-          printItems(body, depth + 1);
+          printBody(body, trivia, 0, depth);
           indent(depth);
           out.append("end");
         }
@@ -203,7 +216,7 @@ public final class Format {
               .append("(")
               .append(String.join(", ", params))
               .append(") {\n");
-          printItems(body, depth + 1);
+          printBody(body, trivia, 0, depth);
           indent(depth);
           out.append("}");
         }

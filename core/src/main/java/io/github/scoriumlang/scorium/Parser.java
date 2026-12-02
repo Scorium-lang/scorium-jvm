@@ -95,6 +95,8 @@ public final class Parser {
   // > 0 while inside an expression / inside `(...)`, `[...]` or call arguments; see peek().
   private int exprDepth;
   private int groupDepth;
+  // Closing comments of the bodies of the item currently being parsed; see parseBodyUntil().
+  private List<List<Comment>> closing = new ArrayList<>();
 
   private Parser(List<Token> tokens, SourceFile source, int maxDepth) {
     this.tokens = tokens;
@@ -215,12 +217,14 @@ public final class Parser {
 
   /**
    * Parses items until one of {@code stops} is next, requiring a newline between consecutive items
-   * (matches {@link #parseDocument()}'s own top-level rule). Discards any dangling comments right
-   * before the stop token (e.g. just before {@code end}) -- not attached anywhere in this AST, a
-   * minor known gap (no fixture exercises it, matches scorium-js).
+   * (matches {@link #parseDocument()}'s own top-level rule). Comments dangling right before the
+   * stop token (e.g. just before {@code end}) are recorded as the current item's closing comments
+   * ({@link Trivia#closing()}), in body order.
    */
   private List<Item> parseBodyUntil(Set<TokenKind> stops) {
-    return parseItemsAndTrailing(stops).items();
+    ParsedBody body = parseItemsAndTrailing(stops);
+    closing.add(body.trailing());
+    return body.items();
   }
 
   private record ParsedBody(List<Item> items, List<Comment> trailing) {}
@@ -246,7 +250,11 @@ public final class Parser {
         throw fail(
             "scorium::parse::unexpected_eof", "unexpected end of file inside a block", peek());
       }
+      List<List<Comment>> outerClosing = closing;
+      closing = new ArrayList<>();
       SpannedKind parsed = parseItem();
+      List<List<Comment>> itemClosing = closing;
+      closing = outerClosing;
       Comment trailing = null;
       if (peek().kind() == TokenKind.COMMENT) {
         Token t = advance();
@@ -255,7 +263,11 @@ public final class Parser {
       items.add(
           new Item(
               parsed.span(),
-              new Trivia(leading.comments(), trailing, leading.blankLineBefore()),
+              new Trivia(
+                  leading.comments(),
+                  trailing,
+                  leading.blankLineBefore(),
+                  List.copyOf(itemClosing)),
               parsed.kind()));
       // Require a separator, but don't consume it here -- the next
       // loop's collectLeadingTrivia must see and count it, or a blank
