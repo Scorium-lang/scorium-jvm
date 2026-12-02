@@ -53,11 +53,14 @@ versions.
   the loop. A whole float outside the integer range binds the loop variable
   as a float instead of a clamped integer.
 - Include containment: an absolute include path and a symlink that escapes
-  the include root are now denied even when `allowParentTraversal` is on (it
-  only permits `..`, and widens the root by exactly the levels the path
-  climbs). A relative or empty base directory is made absolute first, a
-  filesystem root works as the base, and a target that exists but cannot be
-  canonicalized (a dangling symlink) is denied instead of being let through.
+  the include root are now denied even when `allowParentTraversal` is on; it
+  only lets `..` move between directories inside the root. The root is the
+  evaluation's starting base directory and stays fixed for nested includes.
+  A relative or empty base directory is made absolute first and a filesystem
+  root works as the base. A missing target (including a dangling symlink) is
+  checked through its nearest existing parent directory: inside the root it
+  is `scorium::eval::include_io`, outside it is denied. The file read is the
+  canonical path that was checked.
 - String `<`, `>`, `<=` and `>=` compare Unicode code points (the same order
   as UTF-8 bytes), not UTF-16 units, so `"😀" > "ﬀ"` is `true` as in the
   other ports.

@@ -64,6 +64,12 @@ final class EvalContext {
    */
   int nodeBoundary;
 
+  /**
+   * The include containment root (scorium-spec §6): the base directory the evaluation started from.
+   * Unlike {@link #baseDir}, never swapped entering an include.
+   */
+  String includeRoot;
+
   final int maxLoopIterations;
   final int maxFunctionCallDepth;
   final EvalBudget budget;
@@ -120,6 +126,7 @@ final class EvalContext {
         other.maxFunctionCallDepth,
         other.budget);
     this.nodeBoundary = other.nodeBoundary;
+    this.includeRoot = other.includeRoot;
   }
 
   Map<String, Binding> currentFrame() {

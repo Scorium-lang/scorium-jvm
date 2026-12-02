@@ -562,14 +562,30 @@ class EvalTest {
   }
 
   @Test
-  void parentTraversalIsAllowedOnlyWhenOptedIn(@TempDir Path dir) throws IOException {
-    Files.writeString(dir.resolve("shared.scor"), "s = 1\n");
+  void parentTraversalMovesInsideTheRootButNeverOutOfIt(@TempDir Path dir) throws IOException {
+    Files.writeString(dir.resolve("outside.scor"), "o = 1\n");
     Path root = Files.createDirectory(dir.resolve("root"));
-    String src = "include \"../shared.scor\"\n";
+    Files.writeString(root.resolve("theme.scor"), "t = 1\n");
+    Path sub = Files.createDirectory(root.resolve("sub"));
+    Files.writeString(sub.resolve("a.scor"), "include \"../theme.scor\"\n");
+    Files.writeString(sub.resolve("b.scor"), "include \"../../outside.scor\"\n");
+
+    List<Entry> entries = eval("include \"sub/a.scor\"\n", includeOptions(root, true));
+    assertEquals(new Value.IntValue(1), leaf(entries, "t"));
     assertEquals(
-        "scorium::eval::include_path_denied", includeError(src, includeOptions(root, false)));
-    List<Entry> entries = eval(src, includeOptions(root, true));
-    assertEquals(new Value.IntValue(1), leaf(entries, "s"));
+        "scorium::eval::include_path_denied",
+        includeError("include \"sub/a.scor\"\n", includeOptions(root, false)));
+    // The root stays the entry's directory for nested includes, and `..` never leaves it.
+    assertEquals(
+        "scorium::eval::include_path_denied",
+        includeError("include \"sub/b.scor\"\n", includeOptions(root, true)));
+    assertEquals(
+        "scorium::eval::include_path_denied",
+        includeError("include \"../outside.scor\"\n", includeOptions(root, true)));
+    // A missing target outside the root is denied too, not reported as an I/O error.
+    assertEquals(
+        "scorium::eval::include_path_denied",
+        includeError("include \"../missing.scor\"\n", includeOptions(root, true)));
   }
 
   @Test
@@ -578,11 +594,13 @@ class EvalTest {
     Path outside = Files.createDirectory(dir.resolve("outside"));
     Files.writeString(outside.resolve("secret.scor"), "s = 1\n");
     Path root = Files.createDirectory(dir.resolve("root"));
-    Path sub = Files.createDirectory(root.resolve("sub"));
+    Path inner = Files.createDirectory(root.resolve("x"));
+    Files.createDirectory(inner.resolve("y"));
+    Files.writeString(root.resolve("secret.scor"), "inside = 1\n");
     try {
       Files.createSymbolicLink(root.resolve("link.scor"), outside.resolve("secret.scor"));
-      Files.createSymbolicLink(sub.resolve("up.scor"), outside.resolve("secret.scor"));
       Files.createSymbolicLink(root.resolve("dangling.scor"), dir.resolve("missing.scor"));
+      Files.createSymbolicLink(root.resolve("a"), inner.resolve("y"));
     } catch (UnsupportedOperationException | IOException e) {
       org.junit.jupiter.api.Assumptions.abort("symlinks unavailable: " + e);
     }
@@ -590,18 +608,16 @@ class EvalTest {
       assertEquals(
           "scorium::eval::include_path_denied",
           includeError("include \"link.scor\"\n", includeOptions(root, allow)));
+      // A dangling link has no target; its nearest existing ancestor is the root, so it is the
+      // ordinary I/O error of a missing file.
       assertEquals(
-          "scorium::eval::include_path_denied",
+          "scorium::eval::include_io",
           includeError("include \"dangling.scor\"\n", includeOptions(root, allow)));
     }
-    // `..` widens the root by exactly the levels it climbs: from root/sub, `../link.scor` may
-    // reach root/, but the symlink inside it still escapes further.
-    assertEquals(
-        "scorium::eval::include_path_denied",
-        includeError("include \"../link.scor\"\n", includeOptions(sub, true)));
-    assertEquals(
-        "scorium::eval::include_path_denied",
-        includeError("include \"up.scor\"\n", includeOptions(sub, true)));
+    // `a/../../secret.scor` is root/secret.scor through the symlink (root/x/y/../..), but
+    // root/../secret.scor lexically: the physical file is what is checked and read.
+    List<Entry> entries = eval("include \"a/../../secret.scor\"\n", includeOptions(root, true));
+    assertEquals(new Value.IntValue(1), leaf(entries, "inside"));
   }
 
   @Test

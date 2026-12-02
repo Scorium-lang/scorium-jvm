@@ -3,7 +3,6 @@ package io.github.scoriumlang.scorium;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
-import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -47,6 +46,7 @@ public final class Eval {
             sandbox.maxLoopIterations(),
             sandbox.maxFunctionCallDepth(),
             new EvalBudget());
+    ctx.includeRoot = baseDir;
     Flow f;
     try {
       f = evalItems(doc.items(), ctx);
@@ -334,23 +334,29 @@ public final class Eval {
         expr, ctx); // side effect only: any entries the callee's body produces land in ctx.sink
   }
 
+  /** Where an include is displayed and resolved from, and the file actually read. */
+  private record IncludeTarget(Path display, Path read) {}
+
   /**
-   * Enforces path containment (scorium-spec §6) and returns the path to read.
+   * Enforces path containment (scorium-spec §6).
    *
    * <ol>
    *   <li>An absolute path is always denied; a textual {@code ..} component is denied unless the
    *       host opted into {@link IncludePolicy#allowParentTraversal}.
-   *   <li>Independently, because a {@code ..}-free path can still escape through a symlink, the
-   *       canonical target must lie inside the canonical include root. The root is the base
-   *       directory (made absolute first, so an empty or relative base works), widened by exactly
-   *       as many parent levels as the path's own {@code ..} components climb when traversal is
-   *       allowed. A symlink escape is therefore denied whatever the traversal setting.
-   *   <li>Fail closed: if the root or an existing target cannot be canonicalized (a dangling
-   *       symlink, a permission error), the include is denied. Only a target that does not exist at
-   *       all falls through, to the read's {@code include_io}.
+   *   <li>Whatever the traversal setting, because a {@code ..}-free path can still escape through a
+   *       symlink, the canonical target must lie inside the canonical include root. The root is the
+   *       evaluation's starting base directory (made absolute first, so an empty or relative base
+   *       works) and stays fixed for nested includes, so {@code ..} can move between directories
+   *       inside it but never out of it.
+   *   <li>A target that does not exist is checked through its nearest existing ancestor: inside the
+   *       root the include goes on to fail with {@code include_io}, outside it is denied. Any other
+   *       canonicalization failure denies (fail closed).
    * </ol>
+   *
+   * <p>The file read is the canonical path that was checked, never a lexically normalized one that
+   * a symlink followed by {@code ..} could point elsewhere.
    */
-  private static String checkIncludePath(String pathStr, EvalContext ctx) {
+  private static IncludeTarget checkIncludePath(String pathStr, EvalContext ctx) {
     if (!ctx.includePolicy.enabled()) {
       throw new EvalException(
           "scorium::eval::includes_disabled", "`include` is disabled by the host application");
@@ -361,39 +367,52 @@ public final class Eval {
     } catch (InvalidPathException e) {
       throw includeDenied(pathStr, "is not a valid path");
     }
-    if (relative.isAbsolute() || pathStr.startsWith("/") || pathStr.startsWith("\\")) {
+    if (relative.isAbsolute()
+        || relative.getRoot() != null
+        || pathStr.startsWith("/")
+        || pathStr.startsWith("\\")) {
       throw includeDenied(pathStr, "is absolute; include paths must be relative");
     }
-    int climb = parentLevelsClimbed(pathStr);
-    if (climb > 0 && !ctx.includePolicy.allowParentTraversal()) {
-      throw includeDenied(pathStr, "leaves the include root through `..`");
+    if (!ctx.includePolicy.allowParentTraversal() && hasParentComponent(pathStr)) {
+      throw includeDenied(pathStr, "uses `..`, which the host's include policy denies");
     }
-    Path base = Path.of(ctx.baseDir == null ? "" : ctx.baseDir).toAbsolutePath().normalize();
-    Path resolved = base.resolve(relative).normalize();
     Path root;
     try {
-      root = base.toRealPath();
+      root = absolute(ctx.includeRoot).toRealPath();
     } catch (IOException e) {
       throw includeDenied(pathStr, "cannot be checked: the include root does not resolve");
     }
-    for (int k = 0; k < climb && root.getParent() != null; k++) {
-      root = root.getParent();
-    }
-    Path target;
+    Path target = absolute(ctx.baseDir).resolve(relative);
+    Path display = target.normalize();
     try {
-      target = resolved.toRealPath();
-    } catch (NoSuchFileException e) {
-      if (Files.exists(resolved, LinkOption.NOFOLLOW_LINKS)) {
-        throw includeDenied(pathStr, "is a dangling symlink");
+      Path real = target.toRealPath();
+      if (!real.startsWith(root)) {
+        throw includeDenied(pathStr, "escapes the include root");
       }
-      return resolved.toString(); // nothing there: the read reports include_io
+      return new IncludeTarget(display, real);
+    } catch (NoSuchFileException missing) {
+      for (Path ancestor = target.getParent(); ancestor != null; ancestor = ancestor.getParent()) {
+        Path realAncestor;
+        try {
+          realAncestor = ancestor.toRealPath();
+        } catch (NoSuchFileException e) {
+          continue;
+        } catch (IOException e) {
+          throw includeDenied(pathStr, "cannot be resolved");
+        }
+        if (!realAncestor.startsWith(root)) {
+          throw includeDenied(pathStr, "escapes the include root");
+        }
+        return new IncludeTarget(display, target); // missing inside the root: include_io
+      }
+      throw includeDenied(pathStr, "cannot be resolved");
     } catch (IOException e) {
       throw includeDenied(pathStr, "cannot be resolved");
     }
-    if (!target.startsWith(root)) {
-      throw includeDenied(pathStr, "escapes the include root");
-    }
-    return resolved.toString();
+  }
+
+  private static Path absolute(String dir) {
+    return Path.of(dir == null ? "" : dir).toAbsolutePath();
   }
 
   private static EvalException includeDenied(String pathStr, String why) {
@@ -401,22 +420,13 @@ public final class Eval {
         "scorium::eval::include_path_denied", "include path `" + pathStr + "` " + why);
   }
 
-  /**
-   * How many levels above its starting directory the path's {@code ..} components reach at their
-   * deepest ({@code a/../../b} climbs 1, {@code a/b} and {@code a/../b} climb 0).
-   */
-  private static int parentLevelsClimbed(String p) {
-    int depth = 0;
-    int lowest = 0;
+  private static boolean hasParentComponent(String p) {
     for (String part : p.split("[/\\\\]+")) {
       if (part.equals("..")) {
-        depth--;
-        lowest = Math.min(lowest, depth);
-      } else if (!part.isEmpty() && !part.equals(".")) {
-        depth++;
+        return true;
       }
     }
-    return -lowest;
+    return false;
   }
 
   /**
@@ -479,13 +489,9 @@ public final class Eval {
     if (ctx.includeResolver != null) {
       return execIncludeViaResolver(ctx.includeResolver, pathStr, ctx, span);
     }
-    String resolved = checkIncludePath(pathStr, ctx);
-    String canonical;
-    try {
-      canonical = Path.of(resolved).toRealPath().toString();
-    } catch (IOException e) {
-      canonical = resolved;
-    }
+    IncludeTarget target = checkIncludePath(pathStr, ctx);
+    String resolved = target.display().toString();
+    String canonical = target.read().toString();
     if (ctx.includeStack.contains(canonical)) {
       List<String> chain = new ArrayList<>(ctx.includeStack);
       chain.add(canonical);
@@ -494,7 +500,7 @@ public final class Eval {
     }
     String content;
     try {
-      content = Files.readString(Path.of(resolved));
+      content = Files.readString(target.read());
     } catch (IOException e) {
       throw new EvalException(
           "scorium::eval::include_io",
