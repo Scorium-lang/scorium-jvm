@@ -266,10 +266,31 @@ public final class Values {
       return res == null ? Order.UNORDERED : orderFromInt(-res);
     }
     if (l instanceof Value.StringValue(String ls) && r instanceof Value.StringValue(String rs)) {
-      int c = ls.compareTo(rs);
+      int c = compareCodePoints(ls, rs);
       return c < 0 ? Order.LESS : (c > 0 ? Order.GREATER : Order.EQUAL);
     }
     return Order.INCOMPARABLE;
+  }
+
+  /**
+   * Orders strings by Unicode code point (scorium-spec §2), the same order as comparing their UTF-8
+   * bytes. {@link String#compareTo} compares UTF-16 units instead, which puts a supplementary
+   * character such as {@code 😀} (a surrogate pair, {@code 0xD83D...}) before {@code
+   * U+E000..U+FFFF}.
+   */
+  static int compareCodePoints(String a, String b) {
+    int i = 0;
+    int j = 0;
+    while (i < a.length() && j < b.length()) {
+      int ca = a.codePointAt(i);
+      int cb = b.codePointAt(j);
+      if (ca != cb) {
+        return Integer.compare(ca, cb);
+      }
+      i += Character.charCount(ca);
+      j += Character.charCount(cb);
+    }
+    return Integer.compare(a.length() - i, b.length() - j);
   }
 
   /**

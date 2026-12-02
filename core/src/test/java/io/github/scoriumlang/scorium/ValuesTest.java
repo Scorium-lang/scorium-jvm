@@ -141,4 +141,16 @@ class ValuesTest {
             () -> Values.compare(BinOp.LT, new Value.StringValue("a"), new Value.IntValue(1)));
     assertEquals("scorium::eval::type_error", e.code());
   }
+
+  @Test
+  void stringOrderingUsesCodePointsNotUtf16Units() {
+    Value emoji = new Value.StringValue("😀");
+    Value halfwidth = new Value.StringValue("｡");
+    Value ligature = new Value.StringValue("ﬀ");
+    assertTrue(Values.compare(BinOp.GT, emoji, halfwidth));
+    assertTrue(Values.compare(BinOp.GT, emoji, ligature));
+    assertTrue(Values.compare(BinOp.LT, new Value.StringValue("a"), new Value.StringValue("ab")));
+    assertTrue(Values.compare(BinOp.LTE, new Value.StringValue("😀"), new Value.StringValue("😀")));
+    assertFalse(Values.compare(BinOp.LT, new Value.StringValue("b"), new Value.StringValue("a")));
+  }
 }

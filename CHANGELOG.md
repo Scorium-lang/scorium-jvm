@@ -55,6 +55,9 @@ versions.
   climbs). A relative or empty base directory is made absolute first, a
   filesystem root works as the base, and a target that exists but cannot be
   canonicalized (a dangling symlink) is denied instead of being let through.
+- String `<`, `>`, `<=` and `>=` compare Unicode code points (the same order
+  as UTF-8 bytes), not UTF-16 units, so `"😀" > "ﬀ"` is `true` as in the
+  other ports.
 
 ### Changed
 
