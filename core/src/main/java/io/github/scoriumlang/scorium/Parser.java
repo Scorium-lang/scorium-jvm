@@ -67,6 +67,9 @@ public final class Parser {
         (options == null || options.sourceName() == null || options.sourceName().isEmpty())
             ? "<input>"
             : options.sourceName();
+    if (src == null) {
+      throw new NullPointerException("Parser.parse: source text must not be null");
+    }
     SourceFile source = new SourceFile(name, src);
     List<Token> tokens = new Lexer(src, name).tokenize();
     int maxDepth =

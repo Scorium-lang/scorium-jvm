@@ -289,12 +289,7 @@ public final class Eval {
         && !ctx.functions.containsKey(name)
         && ctx.hostFunctions.get(name) instanceof HostFunction hostFn) {
       List<Value> args = evalExprs(argExprs, ctx);
-      Value result;
-      try {
-        result = hostFn.call(args);
-      } catch (RuntimeException e) {
-        throw new EvalException("scorium::eval::type_error", e.getMessage());
-      }
+      Value result = callHost(name, hostFn, args);
       ctx.sink.add(new Entry.HostCallEntry(name, args, result, span));
       return;
     }
@@ -559,12 +554,7 @@ public final class Eval {
       // map first, falling back to the host registry.
       HostFunction hostFn = ctx.hostFunctions.get(name);
       if (hostFn != null) {
-        List<Value> argValues = evalExprs(argExprs, ctx);
-        try {
-          return hostFn.call(argValues);
-        } catch (RuntimeException e) {
-          throw new EvalException("scorium::eval::type_error", e.getMessage());
-        }
+        return callHost(name, hostFn, evalExprs(argExprs, ctx));
       }
       throw new EvalException("scorium::eval::unknown_function", "unknown function `" + name + "`");
     }
@@ -596,6 +586,32 @@ public final class Eval {
       ctx.budget.callDepth--;
     }
     return f instanceof Flow.Return(Value value, SourceSpan ignored) ? value : new Value.NilValue();
+  }
+
+  /**
+   * Calls a host function, turning both of its failure modes into {@code scorium::eval::type_error}
+   * (scorium-spec §6): a thrown exception, and a {@code null} result (or one containing {@code
+   * null}), which would otherwise leak into the entry tree and crash a later consumer.
+   */
+  private static Value callHost(String name, HostFunction fn, List<Value> args) {
+    Value result;
+    try {
+      result = fn.call(args);
+    } catch (RuntimeException e) {
+      String detail = e.getMessage();
+      if (detail == null || detail.isBlank()) {
+        detail = e.getClass().getSimpleName();
+      }
+      throw new EvalException(
+          "scorium::eval::type_error", "host function `" + name + "` failed: " + detail);
+    }
+    String problem = Values.findNull(result);
+    if (problem != null) {
+      throw new EvalException(
+          "scorium::eval::type_error",
+          "host function `" + name + "` returned " + problem + "; return Value.NilValue for nil");
+    }
+    return result;
   }
 
   private static List<Value> evalExprs(List<Expr> exprs, EvalContext ctx) {

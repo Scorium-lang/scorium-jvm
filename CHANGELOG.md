@@ -19,6 +19,13 @@ versions.
   the new `scorium::parse::nesting_too_deep`; long newline runs inside a list
   no longer recurse in the lexer; a `max_function_call_depth` too large for
   the host stack fails with `scorium::eval::call_depth_exceeded`.
+- A host function returning `null` (or a value containing `null`) is now
+  `scorium::eval::type_error` instead of leaking `null` into entries. A host
+  exception without a message reports its class name instead of `null`.
+- `EvalOptions.Builder.sandbox(null)` and `includePolicy(null)` restore the
+  defaults; `hostFunction`/`hostValue` with a `null` name, function or value,
+  and `Parser.parse(null, ...)`, fail at once with a descriptive
+  `NullPointerException` instead of a raw one deep inside evaluation.
 
 ## [0.1.0] - 2026-09-01
 

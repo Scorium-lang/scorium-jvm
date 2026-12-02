@@ -2,6 +2,7 @@ package io.github.scoriumlang.scorium;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Configures {@link Eval#evaluate}. A builder, the idiomatic Java shape for scorium-go's
@@ -105,8 +106,9 @@ public final class EvalOptions {
       return this;
     }
 
+    /** {@code null} restores {@link IncludePolicy#DEFAULT}. */
     public Builder includePolicy(IncludePolicy includePolicy) {
-      this.includePolicy = includePolicy;
+      this.includePolicy = includePolicy == null ? IncludePolicy.DEFAULT : includePolicy;
       return this;
     }
 
@@ -115,17 +117,37 @@ public final class EvalOptions {
       return this;
     }
 
+    /** {@code null} restores {@link SandboxOptions#DEFAULT}. */
     public Builder sandbox(SandboxOptions sandbox) {
-      this.sandbox = sandbox;
+      this.sandbox = sandbox == null ? SandboxOptions.DEFAULT : sandbox;
       return this;
     }
 
+    /**
+     * Registers a host function.
+     *
+     * @throws NullPointerException if {@code name} or {@code function} is {@code null}
+     */
     public Builder hostFunction(String name, HostFunction function) {
+      Objects.requireNonNull(name, "host function name must not be null");
+      Objects.requireNonNull(function, () -> "host function `" + name + "` must not be null");
       this.hostFunctions.put(name, function);
       return this;
     }
 
+    /**
+     * Registers a host value. Use {@link Value.NilValue} for nil, never {@code null}.
+     *
+     * @throws NullPointerException if {@code name} is {@code null}, or {@code value} is or contains
+     *     {@code null}
+     */
     public Builder hostValue(String name, Value value) {
+      Objects.requireNonNull(name, "host value name must not be null");
+      String problem = Values.findNull(value);
+      if (problem != null) {
+        throw new NullPointerException(
+            "host value `" + name + "` is " + problem + "; use Value.NilValue for nil");
+      }
       this.hostValues.put(name, value);
       return this;
     }

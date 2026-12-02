@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -377,5 +378,58 @@ class EvalTest {
             EvalException.class,
             () -> eval("fn f(n) {\n    return f(n + 1)\n}\nx = f(0)\n", options));
     assertEquals("scorium::eval::call_depth_exceeded", e.code());
+  }
+
+  @Test
+  void hostFunctionReturningNullIsATypeErrorNotALeakedNull() {
+    EvalOptions options = EvalOptions.builder().hostFunction("f", args -> null).build();
+    for (String src : List.of("x = f()\n", "x = f() + 1\n", "f()\n", "@v = f()\ns = a$v\n")) {
+      EvalException e = assertThrows(EvalException.class, () -> eval(src, options), src);
+      assertEquals("scorium::eval::type_error", e.code(), src);
+    }
+    EvalOptions nested =
+        EvalOptions.builder()
+            .hostFunction(
+                "g",
+                args -> new Value.ListValue(java.util.Arrays.asList(new Value.IntValue(1), null)))
+            .build();
+    assertEquals(
+        "scorium::eval::type_error",
+        assertThrows(EvalException.class, () -> eval("x = g()\n", nested)).code());
+  }
+
+  @Test
+  void hostExceptionWithoutAMessageStillGetsAUsefulOne() {
+    EvalOptions options =
+        EvalOptions.builder()
+            .hostFunction(
+                "g",
+                args -> {
+                  throw new IllegalStateException();
+                })
+            .build();
+    EvalException e = assertThrows(EvalException.class, () -> eval("x = g()\n", options));
+    assertEquals("scorium::eval::type_error", e.code());
+    assertEquals("host function `g` failed: IllegalStateException", e.getMessage());
+  }
+
+  @Test
+  void nullBuilderArgumentsFailFastOrMeanTheDefault() {
+    List<Entry> entries =
+        eval("x = 1\n", EvalOptions.builder().sandbox(null).includePolicy(null).build());
+    assertEquals(new Value.IntValue(1), leaf(entries, "x"));
+    NullPointerException fn =
+        assertThrows(
+            NullPointerException.class, () -> EvalOptions.builder().hostFunction("f", null));
+    assertEquals("host function `f` must not be null", fn.getMessage());
+    NullPointerException value =
+        assertThrows(NullPointerException.class, () -> EvalOptions.builder().hostValue("v", null));
+    assertTrue(value.getMessage().contains("host value `v`"));
+    assertThrows(
+        NullPointerException.class,
+        () -> EvalOptions.builder().hostValue("s", new Value.StringValue(null)));
+    NullPointerException src =
+        assertThrows(NullPointerException.class, () -> Parser.parse(null, ParseOptions.DEFAULT));
+    assertTrue(src.getMessage().contains("must not be null"));
   }
 }

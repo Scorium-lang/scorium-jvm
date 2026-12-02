@@ -142,6 +142,34 @@ public final class Values {
     };
   }
 
+  /**
+   * Describes the first {@code null} found in {@code v} or anywhere inside it (a list item, a
+   * string's text, a duration's unit), or returns {@code null} when the value is fully formed.
+   * Host-supplied values are checked with this before they reach the evaluator, which never
+   * produces nulls itself.
+   */
+  static String findNull(Value v) {
+    return switch (v) {
+      case null -> "a null value";
+      case Value.StringValue(String s) -> s == null ? "a StringValue with null text" : null;
+      case Value.DurationValue(double ignored, DurationUnit unit) ->
+          unit == null ? "a DurationValue with a null unit" : null;
+      case Value.ListValue(List<Value> items) -> {
+        if (items == null) {
+          yield "a ListValue with a null item list";
+        }
+        for (Value item : items) {
+          String found = findNull(item);
+          if (found != null) {
+            yield found + " inside a list";
+          }
+        }
+        yield null;
+      }
+      default -> null;
+    };
+  }
+
   public static Value parseColor(String hexDigits) {
     int r = hexByte(hexDigits, 0);
     int g = hexByte(hexDigits, 2);
